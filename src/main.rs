@@ -114,6 +114,7 @@ fn route(args: &[String]) -> Result<()> {
             "--pitch" => p.pitch = Some(next(&mut i)?.parse()?),
             "--via-cost" => p.via_cost = next(&mut i)?.parse()?,
             "--wrong-way" => p.wrong_way = next(&mut i)?.parse()?,
+            "--astar-weight" => p.astar_weight = next(&mut i)?.parse()?,
             "--time" => p.time_limit = next(&mut i)?.parse()?,
             "--iters" => p.max_iters = next(&mut i)?.parse()?,
             "--skip-net" => p.skip_nets.push(next(&mut i)?),

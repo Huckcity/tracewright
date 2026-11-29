@@ -63,6 +63,8 @@ pub struct Params {
     /// How copper zones (pours, planes) take part in routing.
     pub zones: ZoneMode,
     pub verbose: bool,
+    /// A* heuristic weight (1.0 = optimal paths, larger = faster).
+    pub astar_weight: f64,
 }
 
 impl Default for Params {
@@ -79,6 +81,7 @@ impl Default for Params {
             only_nets: vec![],
             zones: ZoneMode::Auto,
             verbose: false,
+            astar_weight: 1.25,
         }
     }
 }
@@ -179,6 +182,7 @@ pub struct Engine<'a> {
     // search scratch
     gcost: Vec<f32>,
     gen: Vec<u32>,
+    closed: Vec<u32>,
     parent: Vec<u32>,
     tmark: Vec<u32>,
     cur_gen: u32,
@@ -337,7 +341,13 @@ impl<'a> Engine<'a> {
         neck_of.resize(classes.len(), None);
         let n_route = route_mask.count_ones() as usize;
         let g = choose_grid(b, &classes, rl.len().max(n_route), p.pitch);
-        let margin = g.pitch * std::f64::consts::FRAC_1_SQRT_2 + 0.0015;
+        // Discretisation margin. Every forbidden region is a union of discs of
+        // radius >= r_min (an inflation by at least half the narrowest track),
+        // so a straight move of length L between two legal cells can cut into
+        // one by at most the sagitta L²/(8·r_min); the longest move is the
+        // diagonal, L = pitch·√2. Plus a little for nanometre rounding.
+        let r_min = classes.iter().map(|c| c.width / 2.0).fold(f64::INFINITY, f64::min).max(0.01);
+        let margin = (g.pitch * g.pitch / (4.0 * r_min)).min(g.pitch * std::f64::consts::FRAC_1_SQRT_2) + 0.0015;
         let nodes = g.nodes();
         let plane = g.plane();
         let nk = classes.len();
@@ -363,6 +373,7 @@ impl<'a> Engine<'a> {
             state: vec![],
             gcost: vec![0.0; nodes],
             gen: vec![0; nodes],
+            closed: vec![0; nodes],
             parent: vec![0; nodes],
             tmark: vec![0; nodes],
             cur_gen: 0,
@@ -1098,6 +1109,7 @@ impl<'a> Engine<'a> {
         self.cur_gen = self.cur_gen.wrapping_add(1);
         if self.cur_gen == 0 {
             self.gen.iter_mut().for_each(|v| *v = 0);
+            self.closed.iter_mut().for_each(|v| *v = 0);
             self.cur_gen = 1;
         }
         let gen = self.cur_gen;
@@ -1107,6 +1119,7 @@ impl<'a> Engine<'a> {
         let wrong = self.p.wrong_way as f32;
         let diag = self.p.diagonal as f32;
         let via_cost = self.p.via_cost as f32;
+        let hw = self.p.astar_weight as f32;
         // Heuristic: octile distance to the target bounding box.
         let tb = (
             ((tbox.min.x - g.origin.x) / g.pitch) as f32,
@@ -1119,7 +1132,7 @@ impl<'a> Engine<'a> {
             let dx = (tb.0 - x).max(0.0).max(x - tb.2);
             let dy = (tb.1 - y).max(0.0).max(y - tb.3);
             let (lo, hi) = if dx < dy { (dx, dy) } else { (dy, dx) };
-            (hi + (std::f32::consts::SQRT_2 - 1.0) * lo) * pitch
+            (hi + (std::f32::consts::SQRT_2 * diag - 1.0).max(0.0) * lo) * pitch * hw
         };
         let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
         for &s in sources {
@@ -1147,12 +1160,13 @@ impl<'a> Engine<'a> {
         let mut hit_window = false;
         while let Some(Reverse((fbits, node))) = heap.pop() {
             let node = node as usize;
-            let f = f32::from_bits(fbits);
+            let _ = fbits;
+            if self.closed[node] == gen {
+                continue; // already expanded
+            }
+            self.closed[node] = gen;
             let gc = self.gcost[node];
             let (l, x, y) = g.split(node);
-            if f > gc + h(x, y) + 1e-4 {
-                continue; // stale entry
-            }
             pops += 1;
             if self.tmark[node] == tgen {
                 found = Some(node);
@@ -1186,6 +1200,9 @@ impl<'a> Engine<'a> {
                 }
                 let cost = step * (1.0 + self.hist[n2]) * (1.0 + pres * occ.min(32) as f32);
                 let ng = gc + cost;
+                if self.closed[n2] == gen {
+                    continue;
+                }
                 if self.gen[n2] != gen || ng < self.gcost[n2] {
                     self.gen[n2] = gen;
                     self.gcost[n2] = ng;
@@ -1213,6 +1230,9 @@ impl<'a> Engine<'a> {
                                 continue;
                             }
                             let ng = gc + vc;
+                            if self.closed[n2] == gen {
+                                continue;
+                            }
                             if self.gen[n2] != gen || ng < self.gcost[n2] {
                                 self.gen[n2] = gen;
                                 self.gcost[n2] = ng;

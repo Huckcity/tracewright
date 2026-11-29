@@ -1,0 +1,52 @@
+[
+ {
+  "board": "coldfire",
+  "layers": 4,
+  "nets": 209,
+  "connections": 480,
+  "routed": 480,
+  "kicad_unconnected": 0,
+  "kicad_unconnected_before": 478,
+  "violations": 2,
+  "violation_types": {
+   "track_not_centered_on_via": 2
+  },
+  "vias": 322,
+  "length_mm": 7710,
+  "seconds": 88.8,
+  "human_vias": 253,
+  "human_length_mm": 9412
+ },
+ {
+  "board": "stickhub",
+  "layers": 2,
+  "nets": 45,
+  "connections": 140,
+  "routed": 140,
+  "kicad_unconnected": 0,
+  "kicad_unconnected_before": 128,
+  "violations": 0,
+  "violation_types": {},
+  "vias": 53,
+  "length_mm": 494,
+  "seconds": 1.3,
+  "human_vias": 87,
+  "human_length_mm": 660
+ },
+ {
+  "board": "interf_u",
+  "layers": 2,
+  "nets": 110,
+  "connections": 173,
+  "routed": 173,
+  "kicad_unconnected": 0,
+  "kicad_unconnected_before": 164,
+  "violations": 0,
+  "violation_types": {},
+  "vias": 105,
+  "length_mm": 4276,
+  "seconds": 16.7,
+  "human_vias": 84,
+  "human_length_mm": 5101
+ }
+]
