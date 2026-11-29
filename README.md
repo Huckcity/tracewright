@@ -62,6 +62,13 @@ board — unsaved edits included — and adds the tracks and vias as one undoabl
 refill zones afterwards. `scripts/package-plugin.sh` builds a Plugin and Content Manager zip with the
 binary inside.
 
+### In the browser
+
+`scripts/build-web.sh` builds `web/dist/`, a static page that runs the router as WebAssembly in a
+Web Worker: drop a `.kicad_pcb` (and its `.kicad_pro`), watch it route, preview the result and
+download the routed board. Nothing is uploaded anywhere. It runs single-threaded, so it suits small
+and medium boards; deploy the folder to any static host.
+
 ### As a Freerouting replacement
 
 Tracewright understands Freerouting's command line, so tools and scripts that call Freerouting can
@@ -103,9 +110,10 @@ counts on are ones KiCad will pour. `--zones ignore` routes zone nets with track
    per-layer preferred directions) as Steiner trees over their unconnected islands. Overlaps are
    allowed at first but priced; prices and a per-cell history cost rise each iteration until every
    net has found its own space (PathFinder). Spatially independent nets route in parallel.
-4. **Fall-backs.** Pins a net's class width cannot reach are retried with a neck-down to the
-   board's minimum width; exposed pads may take vias in the pad; anything still in conflict at the
-   end is ripped up and rerouted strictly.
+4. **Fall-backs.** Fine-pitch pins the grid cannot enter (0.4 mm QFNs and the like) get an exact
+   escape segment at the board's minimum width, straight out of the package, before routing
+   starts. Pins a net's class width cannot reach are retried with a neck-down; exposed pads may take
+   vias in the pad; anything still in conflict at the end is ripped up and rerouted strictly.
 5. **Clean-up.** Grid paths are pulled tight into the shortest octilinear runs that pass an exact
    geometric check, track ends are joined to pad and via centres, and connections made in passing are
    preserved.
@@ -119,6 +127,13 @@ counts on are ones KiCad will pour. `--zones ignore` routes zone nets with track
 - No differential-pair or length-matched routing yet; such nets are routed as ordinary nets.
 - Custom DRC rules (`.kicad_dru`) are not read; net classes and board minimums are.
 - KiCad 9+ per-layer padstacks are treated conservatively (the main shape on every layer).
+- Tracewright never breaks a rule to make a connection. Where a board's own rules cannot be met —
+  on `tinytapeout-demo` some RP2040 pins need a 0.23 mm clearance in 0.3 mm of space, and the
+  human routing there has 8 clearance violations and 3 shorts by KiCad's own DRC — those
+  connections are reported and left for you.
+- Pour prediction can be off where many overlapping zones of different priorities act as wide
+  traces (`One-Air-Max`): a connection the router counted as made through a pour may need a manual
+  touch after the refill. Run DRC after routing.
 
 ## Benchmark method
 
