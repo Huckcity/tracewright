@@ -11,7 +11,7 @@ import json, os, re, subprocess, sys, time, shlex
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.join(ROOT, "bench")
-TW = os.path.join(ROOT, "target", "release", "tracewright")
+TW = os.environ.get("TW") or os.path.join(ROOT, "target", "release", "tracewright")
 sys.path.insert(0, os.path.join(BENCH, "scripts"))
 import judge  # noqa: E402
 

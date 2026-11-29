@@ -65,6 +65,8 @@ pub struct Params {
     pub verbose: bool,
     /// A* heuristic weight (1.0 = optimal paths, larger = faster).
     pub astar_weight: f64,
+    /// Worker threads for parallel routing waves.
+    pub threads: usize,
 }
 
 impl Default for Params {
@@ -82,6 +84,7 @@ impl Default for Params {
             zones: ZoneMode::Auto,
             verbose: false,
             astar_weight: 1.25,
+            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12),
         }
     }
 }
@@ -136,6 +139,58 @@ pub struct NetState {
     pub stamped: bool,
     pub conflict_nodes: usize,
     pub start: Option<usize>,
+    /// A windowed search failed at the window edge; retry with the full grid.
+    pub needs_full: bool,
+}
+
+/// Per-thread search state.
+#[derive(Default)]
+pub struct Scratch {
+    gcost: Vec<f32>,
+    gen: Vec<u32>,
+    closed: Vec<u32>,
+    parent: Vec<u32>,
+    tmark: Vec<u32>,
+    cur_gen: u32,
+    cur_tgen: u32,
+    /// The routed net's own previous stamps (subtracted from the shared
+    /// maps so parallel workers need not unstamp).
+    own_t: Vec<u16>,
+    own_v: Vec<u16>,
+    own_touched_t: Vec<u32>,
+    own_touched_v: Vec<u32>,
+    /// (searches, failed searches, pops, pops in failed searches)
+    pub prof: (usize, usize, usize, usize),
+}
+
+impl Scratch {
+    pub fn new(nodes: usize, plane: usize) -> Scratch {
+        Scratch {
+            gcost: vec![0.0; nodes],
+            gen: vec![0; nodes],
+            closed: vec![0; nodes],
+            parent: vec![0; nodes],
+            tmark: vec![0; nodes],
+            own_t: vec![0; nodes],
+            own_v: vec![0; plane],
+            ..Default::default()
+        }
+    }
+    fn clear_own(&mut self) {
+        for &n in &self.own_touched_t {
+            self.own_t[n as usize] = 0;
+        }
+        for &c in &self.own_touched_v {
+            self.own_v[c as usize] = 0;
+        }
+        self.own_touched_t.clear();
+        self.own_touched_v.clear();
+    }
+}
+
+/// Search window margin around a connection's bounding box.
+fn window_pad(bb: &BBox) -> f64 {
+    (bb.width() + bb.height()) * 0.25 + 2.0
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -179,18 +234,9 @@ pub struct Engine<'a> {
     pub hist_via: Vec<f32>,
     pub jobs: Vec<Job>,
     pub state: Vec<NetState>,
-    // search scratch
-    gcost: Vec<f32>,
-    gen: Vec<u32>,
-    closed: Vec<u32>,
-    parent: Vec<u32>,
-    tmark: Vec<u32>,
-    cur_gen: u32,
-    cur_tgen: u32,
+    scratch: Vec<Scratch>,
     pub pres_fac: f32,
     pub strict: bool,
-    /// (searches, failed searches, pops, pops in failed searches)
-    pub prof: (usize, usize, usize, usize),
 }
 
 fn mark(cell: &mut u32, net: usize) {
@@ -243,6 +289,11 @@ pub fn choose_grid(b: &Board, classes: &[RClass], nl: usize, pitch: Option<f64>)
     let nx = ((bb.max.x - ox) / pitch).ceil() as usize + 1;
     let ny = ((bb.max.y - oy) / pitch).ceil() as usize + 1;
     Grid { origin: P::new(ox, oy), pitch, nx, ny, nl }
+}
+
+/// Pitch used for safety margins before the grid exists.
+fn choose_pitch_hint(p: &Params) -> f64 {
+    p.pitch.unwrap_or(0.0635)
 }
 
 /// Best grid offset for pitch `p` (by pad-centre alignment) and the aligned fraction.
@@ -328,7 +379,10 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 let base = classes[net_class[z.net]].clone();
-                let rc = RClass { width: z.min_thickness.max(0.05), via_d: base.via_d, via_drill: base.via_drill, clearance: z.clearance.max(base.clearance) };
+                // Slightly pessimistic (one pitch + 20 µm) so that routes only
+                // count on fill that KiCad will certainly pour.
+                let safety = choose_pitch_hint(&p) + 0.02;
+                let rc = RClass { width: z.min_thickness.max(0.05), via_d: base.via_d, via_drill: base.via_drill, clearance: z.clearance.max(base.clearance) + safety };
                 zone_class[zi] = match classes.iter().position(|x| *x == rc) {
                     Some(i) => i,
                     None => {
@@ -371,16 +425,9 @@ impl<'a> Engine<'a> {
             hist_via: vec![0.0; plane],
             jobs: vec![],
             state: vec![],
-            gcost: vec![0.0; nodes],
-            gen: vec![0; nodes],
-            closed: vec![0; nodes],
-            parent: vec![0; nodes],
-            tmark: vec![0; nodes],
-            cur_gen: 0,
-            cur_tgen: 0,
+            scratch: vec![Scratch::new(nodes, plane)],
             pres_fac: 0.5,
             strict: false,
-            prof: (0, 0, 0, 0),
             g,
         };
         e.build_static();
@@ -618,9 +665,13 @@ impl<'a> Engine<'a> {
 
     /// All usable nodes of a terminal for class `k`.
     pub fn term_nodes(&self, k: usize, net: usize, t: &Terminal) -> Vec<u32> {
+        self.term_nodes_strict(k, net, t, self.strict)
+    }
+
+    pub fn term_nodes_strict(&self, k: usize, net: usize, t: &Terminal, strict: bool) -> Vec<u32> {
         let mut nodes = self.terminal_nodes(k, net, &t.raw);
         for &n in &t.fixed {
-            if self.track_ok_static(k, n as usize, net) && (!self.strict || self.dy_track[k][n as usize] == 0) {
+            if self.track_ok_static(k, n as usize, net) && (!strict || self.dy_track[k][n as usize] == 0) {
                 nodes.push(n);
             }
         }
@@ -667,6 +718,31 @@ impl<'a> Engine<'a> {
             }
             if !any {
                 continue;
+            }
+            // Pours of other nets with equal or higher priority fill first;
+            // this one keeps its clearance from them. Pour keepouts too.
+            let my_pri = zs.iter().filter(|&&zi| b.zones[zi].layers & (1 << self.rl[l]) != 0).map(|&zi| b.zones[zi].priority).min().unwrap_or(0);
+            let my_clear = zs.iter().map(|&zi| b.zones[zi].clearance).fold(0.0, f64::max);
+            let my_mt = zs.iter().map(|&zi| b.zones[zi].min_thickness).fold(0.0, f64::max);
+            for z2 in b.zones.iter() {
+                if z2.net == net || z2.net == 0 || z2.layers & (1 << self.rl[l]) == 0 || z2.priority < my_pri {
+                    continue;
+                }
+                let poly: &[P] = &z2.poly;
+                g.for_polygon_fill(&[poly], |c| cand[c] = 0);
+                let r = my_clear.max(z2.clearance) + my_mt / 2.0 + self.margin;
+                let n = poly.len();
+                for i in 0..n {
+                    g.for_capsule(poly[i], poly[(i + 1) % n], r, |c| cand[c] = 0);
+                }
+            }
+            for ko in b.keepouts.iter().filter(|k| k.no_pour && k.layers & (1 << self.rl[l]) != 0) {
+                let poly: &[P] = &ko.poly;
+                g.for_polygon_fill(&[poly], |c| cand[c] = 0);
+                let n = poly.len();
+                for i in 0..n {
+                    g.for_capsule(poly[i], poly[(i + 1) % n], my_mt / 2.0 + self.margin, |c| cand[c] = 0);
+                }
             }
             // Thermal relief rings around the net's own pads hold no fill
             // (the spokes are checked separately when joining pads).
@@ -865,7 +941,37 @@ impl<'a> Engine<'a> {
                             });
                         }
                     } else {
-                        for q in spoke_ends(pad, z.thermal_gap + z.min_thickness / 2.0 + g.pitch) {
+                        // A spoke counts only if its full width clears other
+                        // nets all the way from the pad edge to the fill.
+                        let zi = b.zones.iter().position(|zz| std::ptr::eq(zz, z)).unwrap();
+                        let kz = self.zone_class[zi];
+                        let extra_r = ((z.thermal_spoke - z.min_thickness) / 2.0).max(0.0);
+                        let own = net as u32 + 1;
+                        let legal = |c: usize| {
+                            let node = l * plane + c;
+                            let v = self.st_track[kz][node];
+                            (v == FREE || v == own) && self.dy_track[kz][node] == 0
+                        };
+                        let reach = z.thermal_gap + z.min_thickness / 2.0 + g.pitch;
+                        for (edge, q) in spoke_ends(pad, reach).into_iter().zip(spoke_ends(pad, 0.0)) {
+                            let steps = ((q.dist(edge) / g.pitch).ceil() as usize).max(1);
+                            let mut ok = true;
+                            for sidx in 0..=steps {
+                                let pt = edge + (q - edge) * (sidx as f64 / steps as f64);
+                                let mut all = true;
+                                g.for_capsule(pt, pt, extra_r, |c| {
+                                    if !legal(c) {
+                                        all = false;
+                                    }
+                                });
+                                if !all {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if !ok {
+                                continue;
+                            }
                             let (x, y) = g.nearest(q);
                             if let Some(o) = lookup((l * plane + y * g.nx + x) as u32) {
                                 hits.push(o);
@@ -1097,30 +1203,31 @@ impl<'a> Engine<'a> {
 
     // ---- search -------------------------------------------------------------
 
-    /// A* from `sources` to any node marked in the current tree generation.
-    fn search(&mut self, ji: usize, sources: &[u32], tbox: &BBox, window: Option<(usize, usize, usize, usize)>) -> (Option<Vec<u32>>, bool) {
-        let net = self.jobs[ji].net;
-        let k = self.net_class[net];
-        let g = self.g.clone();
+    /// A* from `sources` to any node marked in the scratch's current tree
+    /// generation. Read-only on the engine; all mutable state is in `sc`.
+    /// Returns the path (source → tree) and whether the window clipped it.
+    fn search(&self, sc: &mut Scratch, job: &Job, strict: bool, sources: &[u32], tbox: &BBox, window: Option<(usize, usize, usize, usize)>) -> (Option<Vec<u32>>, bool) {
+        let net = job.net;
+        let k = job.class;
+        let g = &self.g;
         let plane = g.plane();
         let nx = g.nx;
         let pitch = g.pitch as f32;
         let (wx0, wy0, wx1, wy1) = window.unwrap_or((1, 1, g.nx - 2, g.ny - 2));
-        self.cur_gen = self.cur_gen.wrapping_add(1);
-        if self.cur_gen == 0 {
-            self.gen.iter_mut().for_each(|v| *v = 0);
-            self.closed.iter_mut().for_each(|v| *v = 0);
-            self.cur_gen = 1;
+        sc.cur_gen = sc.cur_gen.wrapping_add(1);
+        if sc.cur_gen == 0 {
+            sc.gen.iter_mut().for_each(|v| *v = 0);
+            sc.closed.iter_mut().for_each(|v| *v = 0);
+            sc.cur_gen = 1;
         }
-        let gen = self.cur_gen;
-        let tgen = self.cur_tgen;
-        let strict = self.strict;
+        let gen = sc.cur_gen;
+        let tgen = sc.cur_tgen;
         let pres = self.pres_fac;
         let wrong = self.p.wrong_way as f32;
         let diag = self.p.diagonal as f32;
         let via_cost = self.p.via_cost as f32;
         let hw = self.p.astar_weight as f32;
-        // Heuristic: octile distance to the target bounding box.
+        // Heuristic: weighted octile distance to the target bounding box.
         let tb = (
             ((tbox.min.x - g.origin.x) / g.pitch) as f32,
             ((tbox.min.y - g.origin.y) / g.pitch) as f32,
@@ -1135,86 +1242,86 @@ impl<'a> Engine<'a> {
             (hi + (std::f32::consts::SQRT_2 * diag - 1.0).max(0.0) * lo) * pitch * hw
         };
         let mut heap: BinaryHeap<Reverse<(u32, u32)>> = BinaryHeap::new();
+        let dt = &self.dy_track[k];
+        let dv = &self.dy_via[k];
+        let st = &self.st_track[k];
+        let sv = &self.st_via[k];
         for &s in sources {
             let s = s as usize;
             let (_, x, y) = g.split(s);
             if x < wx0 || x > wx1 || y < wy0 || y > wy1 {
                 continue;
             }
-            if self.tmark[s] == tgen {
+            if strict && dt[s] > 0 {
+                continue;
+            }
+            if sc.tmark[s] == tgen {
                 return (Some(vec![s as u32]), false);
             }
-            self.gen[s] = gen;
-            self.gcost[s] = 0.0;
-            self.parent[s] = u32::MAX;
+            sc.gen[s] = gen;
+            sc.gcost[s] = 0.0;
+            sc.parent[s] = u32::MAX;
             heap.push(Reverse(((h(x, y)).to_bits(), s as u32)));
         }
         const DIRS: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
-        let dt = &self.dy_track[k];
-        let dv = &self.dy_via[k];
-        let st = &self.st_track[k];
-        let sv = &self.st_via[k];
         let own = net as u32 + 1;
         let mut found = None;
         let mut pops = 0usize;
         let mut hit_window = false;
-        while let Some(Reverse((fbits, node))) = heap.pop() {
+        while let Some(Reverse((_, node))) = heap.pop() {
             let node = node as usize;
-            let _ = fbits;
-            if self.closed[node] == gen {
+            if sc.closed[node] == gen {
                 continue; // already expanded
             }
-            self.closed[node] = gen;
-            let gc = self.gcost[node];
+            sc.closed[node] = gen;
+            let gc = sc.gcost[node];
             let (l, x, y) = g.split(node);
             pops += 1;
-            if self.tmark[node] == tgen {
+            if sc.tmark[node] == tgen {
                 found = Some(node);
                 break;
             }
             let cell = node - l * plane;
             let horiz_pref = self.hpref[l];
-            let planar_l = self.planar[l];
-            for (di, &(dx, dy)) in DIRS.iter().enumerate() {
-                if !planar_l {
-                    break;
-                }
-                let x2 = x as i64 + dx;
-                let y2 = y as i64 + dy;
-                if x2 < wx0 as i64 || x2 > wx1 as i64 || y2 < wy0 as i64 || y2 > wy1 as i64 {
-                    hit_window = true;
-                    continue;
-                }
-                let n2 = (node as i64 + dy * nx as i64 + dx) as usize;
-                let sv2 = st[n2];
-                if sv2 != FREE && sv2 != own {
-                    continue;
-                }
-                let occ = dt[n2];
-                if strict && occ > 0 {
-                    continue;
-                }
-                let mut step = if di < 4 { pitch } else { pitch * std::f32::consts::SQRT_2 * diag };
-                if di < 4 && self.n_planar > 1 && ((dy == 0) != horiz_pref) {
-                    step *= wrong;
-                }
-                let cost = step * (1.0 + self.hist[n2]) * (1.0 + pres * occ.min(32) as f32);
-                let ng = gc + cost;
-                if self.closed[n2] == gen {
-                    continue;
-                }
-                if self.gen[n2] != gen || ng < self.gcost[n2] {
-                    self.gen[n2] = gen;
-                    self.gcost[n2] = ng;
-                    self.parent[n2] = node as u32;
-                    heap.push(Reverse(((ng + h(x2 as usize, y2 as usize)).to_bits(), n2 as u32)));
+            if self.planar[l] {
+                for (di, &(dx, dy)) in DIRS.iter().enumerate() {
+                    let x2 = x as i64 + dx;
+                    let y2 = y as i64 + dy;
+                    if x2 < wx0 as i64 || x2 > wx1 as i64 || y2 < wy0 as i64 || y2 > wy1 as i64 {
+                        hit_window = true;
+                        continue;
+                    }
+                    let n2 = (node as i64 + dy * nx as i64 + dx) as usize;
+                    if sc.closed[n2] == gen {
+                        continue;
+                    }
+                    let sv2 = st[n2];
+                    if sv2 != FREE && sv2 != own {
+                        continue;
+                    }
+                    let occ = dt[n2].saturating_sub(sc.own_t[n2]);
+                    if strict && occ > 0 {
+                        continue;
+                    }
+                    let mut step = if di < 4 { pitch } else { pitch * std::f32::consts::SQRT_2 * diag };
+                    if di < 4 && self.n_planar > 1 && ((dy == 0) != horiz_pref) {
+                        step *= wrong;
+                    }
+                    let cost = step * (1.0 + self.hist[n2]) * (1.0 + pres * occ.min(32) as f32);
+                    let ng = gc + cost;
+                    if sc.gen[n2] != gen || ng < sc.gcost[n2] {
+                        sc.gen[n2] = gen;
+                        sc.gcost[n2] = ng;
+                        sc.parent[n2] = node as u32;
+                        heap.push(Reverse(((ng + h(x2 as usize, y2 as usize)).to_bits(), n2 as u32)));
+                    }
                 }
             }
             // Through via to every other layer.
             if g.nl > 1 {
                 let svc = sv[cell];
                 if svc == FREE || svc == own {
-                    let occ = dv[cell];
+                    let occ = dv[cell].saturating_sub(sc.own_v[cell]);
                     if !(strict && occ > 0) {
                         let vc = via_cost * (1.0 + self.hist_via[cell]) * (1.0 + pres * occ.min(32) as f32);
                         for l2 in 0..g.nl {
@@ -1222,21 +1329,21 @@ impl<'a> Engine<'a> {
                                 continue;
                             }
                             let n2 = l2 * plane + cell;
+                            if sc.closed[n2] == gen {
+                                continue;
+                            }
                             let s2 = st[n2];
                             if s2 != FREE && s2 != own {
                                 continue;
                             }
-                            if strict && dt[n2] > 0 {
+                            if strict && dt[n2].saturating_sub(sc.own_t[n2]) > 0 {
                                 continue;
                             }
                             let ng = gc + vc;
-                            if self.closed[n2] == gen {
-                                continue;
-                            }
-                            if self.gen[n2] != gen || ng < self.gcost[n2] {
-                                self.gen[n2] = gen;
-                                self.gcost[n2] = ng;
-                                self.parent[n2] = node as u32;
+                            if sc.gen[n2] != gen || ng < sc.gcost[n2] {
+                                sc.gen[n2] = gen;
+                                sc.gcost[n2] = ng;
+                                sc.parent[n2] = node as u32;
                                 heap.push(Reverse(((ng + h(x, y)).to_bits(), n2 as u32)));
                             }
                         }
@@ -1247,83 +1354,73 @@ impl<'a> Engine<'a> {
                 break;
             }
         }
-        self.prof.0 += 1;
-        self.prof.2 += pops;
+        sc.prof.0 += 1;
+        sc.prof.2 += pops;
         if found.is_none() {
-            self.prof.1 += 1;
-            self.prof.3 += pops;
+            sc.prof.1 += 1;
+            sc.prof.3 += pops;
         }
         let Some(end) = found else { return (None, hit_window && window.is_some()) };
         let mut path = vec![end as u32];
         let mut c = end;
-        while self.parent[c] != u32::MAX {
-            c = self.parent[c] as usize;
+        while sc.parent[c] != u32::MAX {
+            c = sc.parent[c] as usize;
             path.push(c as u32);
         }
         path.reverse();
         (Some(path), hit_window)
     }
 
-    /// Route one net from scratch (its stamps must already be removed).
-    /// Falls back to a narrower "neck-down" width when pins cannot be
-    /// reached at the net's own width.
-    fn route_net(&mut self, ji: usize) {
-        let mut st = self.route_net_once(ji);
-        let k = self.jobs[ji].class;
-        if !st.failed.is_empty() && !self.strict && !self.jobs[ji].necked {
+    /// Route one net from scratch against the current maps (its own stamps
+    /// must already be removed). Falls back to a narrower "neck-down" width
+    /// when pins cannot be reached at the net's own width. Read-only on the
+    /// engine: the job (class, dead terminals) is updated in place.
+    fn route_job(&self, sc: &mut Scratch, job: &mut Job, allow_full: bool, strict: bool) -> NetState {
+        let mut st = self.route_net_once(sc, job, allow_full, strict);
+        let k = job.class;
+        if !st.failed.is_empty() && !strict && !job.necked && !st.needs_full {
             if let Some(k2) = self.neck_of[k] {
                 // Try the whole net at the neck width; keep it if it connects more.
-                let net = self.jobs[ji].net;
-                let saved_nodes: Vec<Vec<u32>> = self.jobs[ji].terminals.iter().map(|t| t.nodes.clone()).collect();
-                let saved_dead = self.jobs[ji].dead.clone();
-                self.set_class(ji, k2);
-                self.jobs[ji].dead = vec![false; self.jobs[ji].terminals.len()];
-                let st2 = self.route_net_once(ji);
-                if st2.failed.len() < st.failed.len() {
-                    self.jobs[ji].necked = true;
+                let saved = job.clone();
+                self.set_job_class(job, k2);
+                job.dead = vec![false; job.terminals.len()];
+                let st2 = self.route_net_once(sc, job, allow_full, strict);
+                if st2.failed.len() < st.failed.len() && !st2.needs_full {
+                    job.necked = true;
                     if self.p.verbose {
-                        eprintln!("  neck-down: {} routed at {:.3} mm", self.b.nets[net].name, self.classes[k2].width);
+                        eprintln!("  neck-down: {} routed at {:.3} mm", self.b.nets[job.net].name, self.classes[k2].width);
                     }
                     st = st2;
                 } else {
-                    self.net_class[net] = k;
-                    self.jobs[ji].class = k;
-                    for (t, n) in self.jobs[ji].terminals.iter_mut().zip(saved_nodes) {
-                        t.nodes = n;
-                    }
-                    self.jobs[ji].dead = saved_dead;
-                    // Do not try again.
-                    self.jobs[ji].necked = true;
+                    *job = saved;
+                    job.necked = true; // do not try again
                 }
             }
         }
-        self.state[ji] = st;
+        st
     }
 
-    fn set_class(&mut self, ji: usize, k: usize) {
-        let net = self.jobs[ji].net;
-        self.net_class[net] = k;
-        self.jobs[ji].class = k;
-        for i in 0..self.jobs[ji].terminals.len() {
-            let nodes = self.term_nodes(k, net, &self.jobs[ji].terminals[i]);
-            self.jobs[ji].terminals[i].nodes = nodes;
+    fn set_job_class(&self, job: &mut Job, k: usize) {
+        job.class = k;
+        for i in 0..job.terminals.len() {
+            let nodes = self.term_nodes_strict(k, job.net, &job.terminals[i], false);
+            job.terminals[i].nodes = nodes;
         }
     }
 
-    fn route_net_once(&mut self, ji: usize) -> NetState {
-        let nt = self.jobs[ji].terminals.len();
+    fn route_net_once(&self, sc: &mut Scratch, job: &mut Job, allow_full: bool, strict: bool) -> NetState {
+        let nt = job.terminals.len();
         let mut excluded: Vec<usize> = Vec::new();
         loop {
-            let st = self.route_from(ji, &excluded);
+            let dead_before = job.dead.clone();
+            let st = self.route_from(sc, job, &excluded, allow_full, strict);
             // If nothing joined the start terminal it is probably boxed in:
             // retry from another one (a few times at most).
             let joined = nt - st.failed.len();
-            if joined <= 1 && nt > 2 && excluded.len() < 3 && st.paths.is_empty() {
+            if joined <= 1 && nt > 2 && excluded.len() < 3 && st.paths.is_empty() && !st.needs_full {
                 if let Some(s) = st.start {
                     excluded.push(s);
-                    // Undo dead marks set by this attempt.
-                    let saved = self.jobs[ji].dead_before.clone();
-                    self.jobs[ji].dead = saved;
+                    job.dead = dead_before;
                     continue;
                 }
             }
@@ -1331,13 +1428,14 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn route_from(&mut self, ji: usize, excluded: &[usize]) -> NetState {
-        let job = self.jobs[ji].clone();
-        self.jobs[ji].dead_before = job.dead.clone();
-        let g = self.g.clone();
+    fn route_from(&self, sc: &mut Scratch, job: &mut Job, excluded: &[usize], allow_full: bool, strict: bool) -> NetState {
+        let g = &self.g;
         let plane = g.plane();
         let nt = job.terminals.len();
         let mut st = NetState::default();
+        if nt == 0 {
+            return st;
+        }
         // Start from the terminal nearest the centroid.
         let cen = job.terminals.iter().fold(P::default(), |a, t| a + t.center) * (1.0 / nt as f64);
         let usable: Vec<bool> = job.terminals.iter().enumerate().map(|(i, t)| !t.nodes.is_empty() && !job.dead[i]).collect();
@@ -1350,26 +1448,25 @@ impl<'a> Engine<'a> {
             return st;
         };
         st.start = Some(start);
-        self.cur_tgen = self.cur_tgen.wrapping_add(1);
-        if self.cur_tgen == 0 {
-            self.tmark.iter_mut().for_each(|v| *v = 0);
-            self.cur_tgen = 1;
+        sc.cur_tgen = sc.cur_tgen.wrapping_add(1);
+        if sc.cur_tgen == 0 {
+            sc.tmark.iter_mut().for_each(|v| *v = 0);
+            sc.cur_tgen = 1;
         }
-        let tgen = self.cur_tgen;
+        let tgen = sc.cur_tgen;
         let mut tree_box = BBox::EMPTY;
         let mut tree_pts: Vec<P> = Vec::new();
-        let add_tree = |e: &mut Engine, nodes: &[u32], tb: &mut BBox, tp: &mut Vec<P>| {
+        let add_tree = |sc: &mut Scratch, nodes: &[u32], tb: &mut BBox, tp: &mut Vec<P>| {
             for &n in nodes {
-                e.tmark[n as usize] = tgen;
-                let p = e.g.cell_pt(n as usize % plane);
-                tb.add(p);
+                sc.tmark[n as usize] = tgen;
+                tb.add(g.cell_pt(n as usize % plane));
             }
             if let (Some(&f), Some(&l)) = (nodes.first(), nodes.last()) {
-                tp.push(e.g.cell_pt(f as usize % plane));
-                tp.push(e.g.cell_pt(l as usize % plane));
+                tp.push(g.cell_pt(f as usize % plane));
+                tp.push(g.cell_pt(l as usize % plane));
             }
         };
-        add_tree(self, &job.terminals[start].nodes, &mut tree_box, &mut tree_pts);
+        add_tree(sc, &job.terminals[start].nodes, &mut tree_box, &mut tree_pts);
         tree_pts.push(job.terminals[start].center);
         connected[start] = true;
         for i in 0..nt {
@@ -1387,47 +1484,46 @@ impl<'a> Engine<'a> {
             });
             let Some(ti) = next else { break };
             connected[ti] = true;
-            let src = job.terminals[ti].nodes.clone();
+            let src = self.boundary_nodes(sc, &job.terminals[ti].nodes);
             let mut sbox = BBox::EMPTY;
             for &n in &src {
                 sbox.add(g.cell_pt(n as usize % plane));
             }
             let both = sbox.union(&tree_box);
-            let pad = (both.width() + both.height()) * 0.25 + 2.0;
-            let win = g.range(&both.inflate(pad)).map(|(a, b, c, d)| (a.max(1), b.max(1), c.min(g.nx - 2), d.min(g.ny - 2)));
-            let (mut path, hit) = self.search(ji, &src, &tree_box, win);
+            let win = g.range(&both.inflate(window_pad(&both))).map(|(a, b, c, d)| (a.max(1), b.max(1), c.min(g.nx - 2), d.min(g.ny - 2)));
+            let (mut path, hit) = self.search(sc, job, strict, &src, &tree_box, win);
             if path.is_none() && hit {
-                path = self.search(ji, &src, &tree_box, None).0;
+                if allow_full {
+                    path = self.search(sc, job, strict, &src, &tree_box, None).0;
+                } else {
+                    st.needs_full = true;
+                }
             }
             match path {
                 Some(p) => {
-                    add_tree(self, &p, &mut tree_box, &mut tree_pts);
+                    add_tree(sc, &p, &mut tree_box, &mut tree_pts);
                     // A via connects every layer: let later branches tap it anywhere.
-                    let mut extra = Vec::new();
                     for w in p.windows(2) {
-                        let (l0, _, _) = g.split(w[0] as usize);
-                        let (l1, _, _) = g.split(w[1] as usize);
-                        if l0 != l1 {
+                        if (w[0] as usize) / plane != (w[1] as usize) / plane {
                             let cell = w[1] as usize % plane;
                             for l in 0..g.nl {
-                                extra.push((l * plane + cell) as u32);
+                                let n = l * plane + cell;
+                                if self.track_ok_static(job.class, n, job.net) {
+                                    sc.tmark[n] = tgen;
+                                }
                             }
                         }
                     }
-                    for n in extra {
-                        if self.track_ok_static(self.net_class[job.net], n as usize, job.net) {
-                            self.tmark[n as usize] = tgen;
-                        }
-                    }
-                    add_tree(self, &job.terminals[ti].nodes, &mut tree_box, &mut tree_pts);
+                    add_tree(sc, &job.terminals[ti].nodes, &mut tree_box, &mut tree_pts);
                     tree_pts.push(job.terminals[ti].center);
                     st.paths.push(p);
                 }
                 None => {
                     st.failed.push(ti);
-                    if !self.strict {
-                        // Without congestion blocking, failure is static: never retry.
-                        self.jobs[ji].dead[ti] = true;
+                    // Without congestion blocking a failure is static, so the
+                    // terminal is never retried -- unless the window clipped it.
+                    if !strict && (allow_full || !hit) {
+                        job.dead[ti] = true;
                     }
                 }
             }
@@ -1436,37 +1532,372 @@ impl<'a> Engine<'a> {
         st
     }
 
-    /// Count a net's nodes that sit in another net's clearance zone; optionally
-    /// raise their history cost. The net's own stamps must be removed.
-    fn conflicts(&mut self, ji: usize, bump: f32) -> usize {
-        let k = self.net_class[self.jobs[ji].net];
+    fn route_once_seq(&mut self, tj: usize) -> NetState {
+        let mut sc = std::mem::take(&mut self.scratch[0]);
+        let mut job = self.jobs[tj].clone();
+        let st = self.route_net_once(&mut sc, &mut job, true, self.strict);
+        self.jobs[tj] = job;
+        self.scratch[0] = sc;
+        st
+    }
+
+    /// For big terminals (pour islands), only nodes on the region's boundary
+    /// can start a shortest path out of it; interior nodes are dropped.
+    fn boundary_nodes(&self, sc: &mut Scratch, nodes: &[u32]) -> Vec<u32> {
+        if nodes.len() < 2000 {
+            return nodes.to_vec();
+        }
+        let g = &self.g;
+        sc.cur_gen = sc.cur_gen.wrapping_add(1);
+        if sc.cur_gen == 0 {
+            sc.gen.iter_mut().for_each(|v| *v = 0);
+            sc.closed.iter_mut().for_each(|v| *v = 0);
+            sc.cur_gen = 1;
+        }
+        let m = sc.cur_gen;
+        for &n in nodes {
+            sc.gen[n as usize] = m;
+        }
+        let nx = g.nx;
+        nodes
+            .iter()
+            .copied()
+            .filter(|&n| {
+                let n = n as usize;
+                let (_, x, y) = g.split(n);
+                x == 0 || y == 0 || x + 1 >= g.nx || y + 1 >= g.ny || sc.gen[n - 1] != m || sc.gen[n + 1] != m || sc.gen[n - nx] != m || sc.gen[n + nx] != m
+            })
+            .collect()
+    }
+
+    /// Sequential convenience: route job `ji` in place (own stamps removed).
+    fn route_net(&mut self, ji: usize) {
+        let mut sc = std::mem::take(&mut self.scratch[0]);
+        let mut job = self.jobs[ji].clone();
+        let st = self.route_job(&mut sc, &mut job, true, self.strict);
+        self.net_class[job.net] = job.class;
+        self.jobs[ji] = job;
+        self.state[ji] = st;
+        self.scratch[0] = sc;
+    }
+
+    /// How many routed-copper stamps of job `ji` itself cover a node, for its
+    /// own class (mirrors `stamp` exactly, so it can be subtracted).
+    fn own_cover(&self, ji: usize, l: usize, cell: usize, via_map: bool) -> u16 {
+        let g = &self.g;
+        let k = self.jobs[ji].class;
+        let c = &self.classes[k];
+        let h2h = self.b.rules.hole_to_hole;
+        let (r_seg, r_via) = if via_map {
+            (c.width / 2.0 + c.via_d / 2.0 + c.clearance + self.margin, (c.via_d + c.clearance).max(c.via_drill + h2h) + self.margin)
+        } else {
+            (c.width + c.clearance + self.margin, c.via_d / 2.0 + c.width / 2.0 + c.clearance + self.margin)
+        };
+        let p = g.cell_pt(cell);
+        let mut n = 0u16;
+        let geo = &self.state[ji].geo;
+        for &(a, b2, li) in &geo.segs {
+            if !via_map && li != l {
+                continue;
+            }
+            let ab = b2 - a;
+            let l2 = ab.len2();
+            let ap = p - a;
+            let t = if l2 > 0.0 { (ap.dot(ab) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let d = ap - ab * t;
+            if d.len2() <= r_seg * r_seg {
+                n += 1;
+            }
+        }
+        for &v in &geo.vias {
+            let ap = p - v;
+            if ap.len2() <= r_via * r_via {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Conflicts of job `ji` with other nets, without touching the maps:
+    /// (count, track nodes in conflict, via cells in conflict).
+    fn conflicts_ro(&self, ji: usize) -> (usize, Vec<u32>, Vec<u32>) {
+        let k = self.jobs[ji].class;
         let plane = self.g.plane();
-        let mut n = 0;
-        let paths = std::mem::take(&mut self.state[ji].paths);
-        for p in &paths {
+        let stamped = self.state[ji].stamped;
+        let mut tn = Vec::new();
+        let mut vc = Vec::new();
+        for p in &self.state[ji].paths {
             for w in 0..p.len() {
                 let node = p[w] as usize;
-                if self.dy_track[k][node] > 0 {
-                    n += 1;
-                    self.hist[node] += bump;
+                let (l, cell) = (node / plane, node % plane);
+                let d = self.dy_track[k][node];
+                let own = if stamped && d > 0 { self.own_cover(ji, l, cell, false) } else { 0 };
+                if d > own {
+                    tn.push(node as u32);
                 }
-                if w > 0 && (p[w - 1] as usize) / plane != node / plane {
-                    let cell = node % plane;
-                    if self.dy_via[k][cell] > 0 {
-                        n += 1;
-                        self.hist_via[cell] += bump;
+                if w > 0 && (p[w - 1] as usize) / plane != l {
+                    let dv = self.dy_via[k][cell];
+                    let ownv = if stamped && dv > 0 { self.own_cover(ji, l, cell, true) } else { 0 };
+                    if dv > ownv {
+                        vc.push(cell as u32);
                     }
                 }
             }
         }
-        self.state[ji].paths = paths;
-        n
+        (tn.len() + vc.len(), tn, vc)
+    }
+
+    /// Conflict counts for every job in parallel (no map mutation).
+    fn all_conflicts(&self) -> Vec<(usize, Vec<u32>, Vec<u32>)> {
+        use rayon::prelude::*;
+        (0..self.jobs.len()).into_par_iter().map(|ji| if self.state[ji].paths.is_empty() { (0, vec![], vec![]) } else { self.conflicts_ro(ji) }).collect()
+    }
+
+    /// Load job `ji`'s current (old) stamps for its own class into the
+    /// scratch overlay, mirroring `stamp` exactly.
+    fn load_own(&self, sc: &mut Scratch, ji: usize) {
+        sc.clear_own();
+        if !self.state[ji].stamped {
+            return;
+        }
+        let g = &self.g;
+        let plane = g.plane();
+        let c = &self.classes[self.jobs[ji].class];
+        let h2h = self.b.rules.hole_to_hole;
+        let r_tt = c.width + c.clearance + self.margin;
+        let r_tv = c.width / 2.0 + c.via_d / 2.0 + c.clearance + self.margin;
+        let r_vt = c.via_d / 2.0 + c.width / 2.0 + c.clearance + self.margin;
+        let r_vv = (c.via_d + c.clearance).max(c.via_drill + h2h) + self.margin;
+        let geo = &self.state[ji].geo;
+        let (ot, ov, tt, tv) = (&mut sc.own_t, &mut sc.own_v, &mut sc.own_touched_t, &mut sc.own_touched_v);
+        for &(a, b2, li) in &geo.segs {
+            let base = li * plane;
+            g.for_capsule(a, b2, r_tt, |cell| {
+                let n = base + cell;
+                if ot[n] == 0 {
+                    tt.push(n as u32);
+                }
+                ot[n] += 1;
+            });
+            g.for_capsule(a, b2, r_tv, |cell| {
+                if ov[cell] == 0 {
+                    tv.push(cell as u32);
+                }
+                ov[cell] += 1;
+            });
+        }
+        for &v in &geo.vias {
+            for li in 0..g.nl {
+                let base = li * plane;
+                g.for_capsule(v, v, r_vt, |cell| {
+                    let n = base + cell;
+                    if ot[n] == 0 {
+                        tt.push(n as u32);
+                    }
+                    ot[n] += 1;
+                });
+            }
+            g.for_capsule(v, v, r_vv, |cell| {
+                if ov[cell] == 0 {
+                    tv.push(cell as u32);
+                }
+                ov[cell] += 1;
+            });
+        }
+    }
+
+    /// Route a list of jobs. Zone nets go one by one (their pour estimate
+    /// needs the maps without their own copper); all other nets route in
+    /// parallel against the same frozen state, each subtracting its own old
+    /// copper (Jacobi-style PathFinder). Overlaps between nets routed in the
+    /// same batch surface as conflicts and are negotiated next iteration.
+    fn route_batch(&mut self, list: &[usize]) {
+        let threads = self.scratch.len();
+        let (zone, rest): (Vec<usize>, Vec<usize>) = list.iter().partition(|&&ji| self.is_zone_net(self.jobs[ji].net));
+        let tz = Instant::now();
+        for &ji in &zone {
+            self.reroute_one(ji);
+        }
+        if self.p.verbose {
+            eprintln!("  zone nets: {} in {:.1}s", zone.len(), tz.elapsed().as_secs_f64());
+        }
+        if threads <= 1 || rest.len() < 2 {
+            for &ji in &rest {
+                self.reroute_one(ji);
+            }
+            return;
+        }
+        // Waves of spatially separate nets (terminals and current route,
+        // plus a margin): nets in a wave rarely interact, and each wave sees
+        // the results of the waves before it.
+        // Each net's corridor on a coarse 2 mm grid: its pads, its current
+        // route (or, before it has one, the straight lines of a spanning
+        // tree over its terminals), inflated by one coarse cell.
+        let cs = 2.0;
+        let bb_all = self.b.bbox().inflate(5.0);
+        let cnx = ((bb_all.width() / cs).ceil() as i64 + 1).max(1);
+        let ckey = |p: P| -> (i64, i64) { (((p.x - bb_all.min.x) / cs).floor() as i64, ((p.y - bb_all.min.y) / cs).floor() as i64) };
+        let mut waves: Vec<(Vec<usize>, std::collections::HashSet<i64>)> = Vec::new();
+        for &ji in &rest {
+            let mut cells: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            let mut add_seg = |a: P, b2: P, cells: &mut std::collections::HashSet<i64>| {
+                let n = ((a.dist(b2) / (cs * 0.5)).ceil() as usize).max(1);
+                for i in 0..=n {
+                    let p = a + (b2 - a) * (i as f64 / n as f64);
+                    let (x, y) = ckey(p);
+                    for dx in -1..=1 {
+                        for dy in -1..=1 {
+                            cells.insert((y + dy) * cnx + x + dx);
+                        }
+                    }
+                }
+            };
+            let job = &self.jobs[ji];
+            let geo = &self.state[ji].geo;
+            if geo.segs.is_empty() {
+                // Prim spanning tree over terminal centres.
+                let pts: Vec<P> = job.terminals.iter().map(|t| t.center).collect();
+                let mut inn = vec![false; pts.len()];
+                if !pts.is_empty() {
+                    inn[0] = true;
+                }
+                for _ in 1..pts.len() {
+                    let mut best = (f64::INFINITY, 0, 0);
+                    for i in 0..pts.len() {
+                        if !inn[i] {
+                            continue;
+                        }
+                        for j in 0..pts.len() {
+                            if !inn[j] && pts[i].dist(pts[j]) < best.0 {
+                                best = (pts[i].dist(pts[j]), i, j);
+                            }
+                        }
+                    }
+                    inn[best.2] = true;
+                    add_seg(pts[best.1], pts[best.2], &mut cells);
+                }
+                for p in &pts {
+                    add_seg(*p, *p, &mut cells);
+                }
+            } else {
+                for &(a, b2, _) in &geo.segs {
+                    add_seg(a, b2, &mut cells);
+                }
+                for t in &job.terminals {
+                    add_seg(t.center, t.center, &mut cells);
+                }
+            }
+            match waves.iter().position(|(_, occ)| cells.iter().all(|c| !occ.contains(c))) {
+                Some(i) => {
+                    waves[i].0.push(ji);
+                    waves[i].1.extend(cells);
+                }
+                None => waves.push((vec![ji], cells)),
+            }
+        }
+        if self.p.verbose {
+            let sizes: Vec<usize> = waves.iter().map(|w| w.0.len()).collect();
+            eprintln!("  waves: {:?}", &sizes[..sizes.len().min(30)]);
+        }
+        for (wave, _) in waves {
+            if wave.len() < 2 {
+                for &ji in &wave {
+                    self.reroute_one(ji);
+                }
+            } else {
+                self.route_parallel(&wave);
+            }
+        }
+    }
+
+    /// Route `rest` in parallel against the current maps (Jacobi style).
+    fn route_parallel(&mut self, rest: &[usize]) {
+        let rest: Vec<usize> = rest.to_vec();
+        let mut scr = std::mem::take(&mut self.scratch);
+        let jobs: Vec<Job> = rest.iter().map(|&ji| self.jobs[ji].clone()).collect();
+        let results: Vec<std::sync::Mutex<Option<(Job, NetState)>>> = (0..rest.len()).map(|_| std::sync::Mutex::new(None)).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let strict = self.strict;
+        {
+            let this = &*self;
+            let rest = &rest;
+            std::thread::scope(|s| {
+                for sc in scr.iter_mut() {
+                    let (jobs, results, next) = (&jobs, &results, &next);
+                    s.spawn(move || loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= jobs.len() {
+                            break;
+                        }
+                        this.load_own(sc, rest[i]);
+                        let mut job = jobs[i].clone();
+                        let st = this.route_job(sc, &mut job, false, strict);
+                        sc.clear_own();
+                        *results[i].lock().unwrap() = Some((job, st));
+                    });
+                }
+            });
+        }
+        self.scratch = scr;
+        let mut redo = Vec::new();
+        for (i, &ji) in rest.iter().enumerate() {
+            let (job, st) = results[i].lock().unwrap().take().unwrap();
+            if self.state[ji].stamped {
+                self.stamp(ji, -1);
+            }
+            self.net_class[job.net] = job.class;
+            let needs_full = st.needs_full;
+            self.jobs[ji] = job;
+            self.state[ji] = st;
+            self.stamp(ji, 1);
+            if needs_full {
+                redo.push(ji);
+            }
+        }
+        for ji in redo {
+            self.reroute_one(ji);
+        }
+    }
+
+    fn reroute_one(&mut self, ji: usize) {
+        let t0 = Instant::now();
+        if self.state[ji].stamped {
+            self.stamp(ji, -1);
+        }
+        let t1 = Instant::now();
+        let zone = self.is_zone_net(self.jobs[ji].net);
+        if zone {
+            self.refresh_zone_terminals(ji);
+        }
+        let t2 = Instant::now();
+        self.route_net(ji);
+        let t3 = Instant::now();
+        self.stamp(ji, 1);
+        if zone && self.p.verbose {
+            eprintln!(
+                "    zone {}: unstamp {:.2}s terminals {:.2}s ({} terms) route {:.2}s stamp {:.2}s",
+                self.b.nets[self.jobs[ji].net].name,
+                (t1 - t0).as_secs_f64(),
+                (t2 - t1).as_secs_f64(),
+                self.jobs[ji].terminals.len(),
+                (t3 - t2).as_secs_f64(),
+                t3.elapsed().as_secs_f64()
+            );
+        }
     }
 
     /// Run negotiated congestion routing to completion or the time budget.
     pub fn run(&mut self) -> Stats {
         let t0 = Instant::now();
         let nj = self.jobs.len();
+        // One search scratch per worker thread, within a memory budget.
+        let per = self.g.nodes() * 22;
+        let want = self.p.threads.max(1);
+        let budget_bytes: usize = 6 << 30;
+        let n_scr = want.min((budget_bytes / per.max(1)).max(1));
+        while self.scratch.len() < n_scr {
+            self.scratch.push(Scratch::new(self.g.nodes(), self.g.plane()));
+        }
         let mut to_route: Vec<usize> = (0..nj).collect();
         let mut iter = 0;
         self.pres_fac = 0.6;
@@ -1474,28 +1905,22 @@ impl<'a> Engine<'a> {
         let budget = self.p.time_limit;
         loop {
             iter += 1;
-            for &ji in &to_route {
-                if self.state[ji].stamped {
-                    self.stamp(ji, -1);
-                }
-                if self.is_zone_net(self.jobs[ji].net) {
-                    self.refresh_zone_terminals(ji);
-                }
-                self.route_net(ji);
-                self.stamp(ji, 1);
-            }
+            self.route_batch(&to_route);
             // Find conflicted nets (and zone nets whose pour got split).
+            let conf = self.all_conflicts();
             let mut bad = Vec::new();
             let mut total = 0;
-            for ji in 0..nj {
-                let zone = self.is_zone_net(self.jobs[ji].net);
-                if self.state[ji].paths.is_empty() && !zone {
-                    continue;
+            for (ji, (c, tn, vc)) in conf.into_iter().enumerate() {
+                for n in tn {
+                    self.hist[n as usize] += hist_fac;
                 }
-                self.stamp(ji, -1);
-                let mut c = self.conflicts(ji, hist_fac);
-                if zone && c == 0 {
-                    let k = self.net_class[self.jobs[ji].net];
+                for c in vc {
+                    self.hist_via[c as usize] += hist_fac;
+                }
+                let mut c = c;
+                if c == 0 && self.is_zone_net(self.jobs[ji].net) {
+                    self.stamp(ji, -1);
+                    let k = self.jobs[ji].class;
                     let sets = self.routed_sets(ji);
                     let parts = self.make_terminals(self.jobs[ji].net, k, &sets).len();
                     // A dead pad can never join; only count fresh splits.
@@ -1503,8 +1928,8 @@ impl<'a> Engine<'a> {
                     if parts > 1 + dead {
                         c = parts - 1 - dead;
                     }
+                    self.stamp(ji, 1);
                 }
-                self.stamp(ji, 1);
                 self.state[ji].conflict_nodes = c;
                 if c > 0 {
                     bad.push(ji);
@@ -1512,7 +1937,8 @@ impl<'a> Engine<'a> {
                 }
             }
             if self.p.verbose {
-                eprintln!("iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s  searches {:?}", to_route.len(), bad.len(), total, self.pres_fac, t0.elapsed().as_secs_f64(), self.prof);
+                let prof = self.scratch.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.prof.0, a.1 + s.prof.1, a.2 + s.prof.2, a.3 + s.prof.3));
+                eprintln!("iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s  searches {:?}", to_route.len(), bad.len(), total, self.pres_fac, t0.elapsed().as_secs_f64(), prof);
             }
             if bad.is_empty() || iter >= self.p.max_iters || t0.elapsed().as_secs_f64() > budget * 0.8 {
                 break;
@@ -1524,19 +1950,9 @@ impl<'a> Engine<'a> {
         // then retry each strictly.
         let mut ripped = Vec::new();
         loop {
-            let mut worst: Option<(usize, usize)> = None;
-            for ji in 0..nj {
-                if !self.state[ji].stamped || self.state[ji].paths.is_empty() {
-                    continue;
-                }
-                self.stamp(ji, -1);
-                let c = self.conflicts(ji, 0.0);
-                self.stamp(ji, 1);
-                if c > 0 && worst.map(|w| c > w.1).unwrap_or(true) {
-                    worst = Some((ji, c));
-                }
-            }
-            let Some((ji, _)) = worst else { break };
+            let conf = self.all_conflicts();
+            let worst = conf.iter().enumerate().filter(|(ji, c)| c.0 > 0 && self.state[*ji].stamped).max_by_key(|(_, c)| c.0).map(|(ji, _)| ji);
+            let Some(ji) = worst else { break };
             self.stamp(ji, -1);
             self.state[ji] = NetState::default();
             ripped.push(ji);
@@ -1551,10 +1967,12 @@ impl<'a> Engine<'a> {
         for ji in 0..nj {
             if !self.state[ji].failed.is_empty() && t0.elapsed().as_secs_f64() < budget {
                 self.stamp(ji, -1);
-                let before = self.state[ji].clone();
+                let before = (self.state[ji].clone(), self.jobs[ji].clone());
                 self.route_net(ji);
-                if self.state[ji].failed.len() > before.failed.len() {
-                    self.state[ji] = before;
+                if self.state[ji].failed.len() > before.0.failed.len() {
+                    self.state[ji] = before.0;
+                    self.jobs[ji] = before.1;
+                    self.net_class[self.jobs[ji].net] = self.jobs[ji].class;
                 }
                 self.stamp(ji, 1);
             }
@@ -1568,9 +1986,10 @@ impl<'a> Engine<'a> {
         for ji in 0..nj {
             let job = &self.jobs[ji];
             let st = &self.state[ji];
-            s.connections_total += job.terminals.len() - 1;
-            let failed = st.failed.len().min(job.terminals.len() - 1);
-            s.connections_routed += job.terminals.len() - 1 - failed;
+            let need = job.terminals.len().saturating_sub(1);
+            s.connections_total += need;
+            let failed = st.failed.len().min(need);
+            s.connections_routed += need - failed;
             for &f in &st.failed {
                 s.unrouted.push(format!("{}: {}", self.b.nets[job.net].name, job.terminals[f].label));
             }
@@ -1649,7 +2068,7 @@ impl<'a> Engine<'a> {
                     let tj = self.jobs.len();
                     self.jobs.push(Job { net, class: k, terminals: terms, bbox, dead: vec![false; nt], dead_before: vec![false; nt], necked: true });
                     self.state.push(NetState::default());
-                    let st = self.route_net_once(tj);
+                    let st = self.route_once_seq(tj);
                     let failed = st.failed.len().min(nt - 1);
                     if pass == 1 || ji.is_none() {
                         // Only the final pass decides what stays unconnected.
@@ -1690,6 +2109,127 @@ impl<'a> Engine<'a> {
         }
         self.strict = saved_strict;
         (total, made, fails)
+    }
+
+    /// Replace a job's copper with final (post-processed) geometry, keeping
+    /// the occupancy maps in step.
+    pub fn replace_geometry(&mut self, ji: usize, geo: Geo) {
+        if self.state[ji].stamped {
+            self.stamp(ji, -1);
+        }
+        self.state[ji].geo = geo;
+        self.stamp(ji, 1);
+    }
+
+    /// Grid nodes covered by a job's current geometry (vias on every layer).
+    fn geo_sets(&self, ji: usize) -> Vec<Vec<u32>> {
+        let g = &self.g;
+        let plane = g.plane();
+        let w = self.classes[self.net_class[self.jobs[ji].net]].width;
+        let mut set = Vec::new();
+        let geo = &self.state[ji].geo;
+        for &(a, b2, li) in &geo.segs {
+            let base = li * plane;
+            g.for_capsule(a, b2, (w / 2.0).max(g.pitch * 0.5), |c| set.push((base + c) as u32));
+        }
+        for &v in &geo.vias {
+            let (x, y) = g.nearest(v);
+            for l in 0..g.nl {
+                set.push((l * plane + y * g.nx + x) as u32);
+            }
+        }
+        if set.is_empty() {
+            vec![]
+        } else {
+            vec![set]
+        }
+    }
+
+    /// Last word on zones: with the final copper in the maps, re-estimate
+    /// every pour and strictly route whatever is still separated.
+    /// Returns the added geometry per net and descriptions of failures.
+    pub fn final_stitch(&mut self) -> (Vec<(usize, Geo)>, usize, usize, Vec<String>) {
+        let mut added = Vec::new();
+        let mut fails = Vec::new();
+        let (mut need, mut made) = (0, 0);
+        if self.p.zones != ZoneMode::Auto {
+            return (added, 0, 0, fails);
+        }
+        let mut nets: Vec<usize> = self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        nets.retain(|n| !self.p.skip_nets.contains(&self.b.nets[*n].name) && (self.p.only_nets.is_empty() || self.p.only_nets.contains(&self.b.nets[*n].name)));
+        let saved = self.strict;
+        self.strict = true;
+        for &net in &nets {
+            let Some(ji) = self.jobs.iter().position(|j| j.net == net) else { continue };
+            self.stamp(ji, -1);
+            let k = self.net_class[net];
+            let sets = self.geo_sets(ji);
+            let terms = self.make_terminals(net, k, &sets);
+            if let (Ok(dn), Ok(at)) = (std::env::var("TRACEWRIGHT_DUMP_NET"), std::env::var("TRACEWRIGHT_DUMP_AT")) {
+                if dn == self.b.nets[net].name {
+                    self.dump_islands(net, &terms, &at);
+                }
+            }
+            if terms.len() > 1 {
+                let nt = terms.len();
+                let mut bbox = BBox::EMPTY;
+                for t in &terms {
+                    bbox.add(t.center);
+                }
+                let tj = self.jobs.len();
+                self.jobs.push(Job { net, class: k, terminals: terms, bbox, dead: vec![false; nt], dead_before: vec![false; nt], necked: true });
+                self.state.push(NetState::default());
+                let st = self.route_once_seq(tj);
+                need += nt - 1;
+                made += nt - 1 - st.failed.len().min(nt - 1);
+                for &f in &st.failed {
+                    fails.push(format!("{}: {} (zone)", self.b.nets[net].name, self.jobs[tj].terminals[f].label));
+                }
+                self.jobs.pop();
+                self.state.pop();
+                let geo = self.paths_to_geo(&st.paths);
+                self.state[ji].geo.segs.extend_from_slice(&geo.segs);
+                self.state[ji].geo.vias.extend_from_slice(&geo.vias);
+                if !geo.segs.is_empty() || !geo.vias.is_empty() {
+                    added.push((net, geo));
+                }
+            }
+            self.stamp(ji, 1);
+        }
+        self.strict = saved;
+        (added, need, made, fails)
+    }
+
+    /// Debug: write the predicted pour islands and terminals near a point.
+    fn dump_islands(&self, net: usize, terms: &[Terminal], at: &str) {
+        let v: Vec<f64> = at.split(',').filter_map(|x| x.parse().ok()).collect();
+        let (cx, cy, r) = (v[0], v[1], v.get(2).copied().unwrap_or(5.0));
+        let g = &self.g;
+        let plane = g.plane();
+        let mut svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="900" height="900"><rect x="{}" y="{}" width="{}" height="{}" fill="#111"/>"##, cx - r, cy - r, 2.0 * r, 2.0 * r, cx - r, cy - r, 2.0 * r, 2.0 * r);
+        let cols = ["#d64541", "#e1a91a", "#27ae60", "#2e86de", "#8e44ad", "#16a085"];
+        for (ti, t) in terms.iter().enumerate() {
+            let col = cols[ti % cols.len()];
+            let only_l: Option<usize> = std::env::var("TRACEWRIGHT_DUMP_LAYER").ok().and_then(|v| v.parse().ok());
+            for &n in t.fixed.iter().chain(t.nodes.iter()) {
+                let (l, x, y) = g.split(n as usize);
+                if only_l.map(|ol| ol != l).unwrap_or(false) {
+                    continue;
+                }
+                let p = g.pt(x, y);
+                if (p.x - cx).abs() > r || (p.y - cy).abs() > r {
+                    continue;
+                }
+                let off = l as f64 * g.pitch / (g.nl as f64 + 1.0);
+                svg.push_str(&format!(r#"<rect x="{:.4}" y="{:.4}" width="{:.4}" height="{:.4}" fill="{col}" fill-opacity="0.5"/>"#, p.x - g.pitch / 2.0 + off, p.y - g.pitch / 2.0 + off, g.pitch / 3.0, g.pitch / 3.0));
+            }
+        }
+        let _ = plane;
+        svg.push_str(&format!(r##"<circle cx="{cx}" cy="{cy}" r="0.3" fill="none" stroke="#ff0" stroke-width="0.08"/></svg>"##));
+        let _ = std::fs::write(format!("bench/work/islands_{}.svg", self.b.nets[net].name.replace('/', "_")), svg);
+        eprintln!("dumped {} terminals for {}: {:?}", terms.len(), self.b.nets[net].name, terms.iter().map(|t| (&t.label, t.fixed.len(), t.nodes.len())).collect::<Vec<_>>());
     }
 
     /// Board-level output: tracks and vias for every routed net.

@@ -1,0 +1,18 @@
+[
+ {
+  "board": "interf_u",
+  "layers": 2,
+  "nets": 110,
+  "connections": 173,
+  "routed": 173,
+  "kicad_unconnected": 0,
+  "kicad_unconnected_before": 164,
+  "violations": 0,
+  "violation_types": {},
+  "vias": 105,
+  "length_mm": 4277,
+  "seconds": 17.1,
+  "human_vias": 84,
+  "human_length_mm": 5101
+ }
+]

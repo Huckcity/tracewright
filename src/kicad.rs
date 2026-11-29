@@ -607,8 +607,8 @@ fn read_zone(z: &Sx, mask_of: &dyn Fn(&[&str]) -> LayerMask, resolve_net: &mut d
     }
     if let Some(k) = z.child("keepout") {
         let no = |what: &str| k.child_text(what) == Some("not_allowed");
-        if no("tracks") || no("vias") {
-            b.keepouts.push(Keepout { poly, layers, no_tracks: no("tracks"), no_vias: no("vias") });
+        if no("tracks") || no("vias") || no("copperpour") {
+            b.keepouts.push(Keepout { poly, layers, no_tracks: no("tracks"), no_vias: no("vias"), no_pour: no("copperpour") });
         }
         return;
     }

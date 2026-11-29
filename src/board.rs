@@ -120,6 +120,7 @@ pub struct Keepout {
     pub layers: LayerMask,
     pub no_tracks: bool,
     pub no_vias: bool,
+    pub no_pour: bool,
 }
 
 #[derive(Clone, Debug)]

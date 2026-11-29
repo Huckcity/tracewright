@@ -21,6 +21,7 @@ ROUTE OPTIONS:
   --via-cost <mm>         cost of a via in mm of track (default 2.0)
   --time <s>              time budget in seconds (default 600)
   --iters <n>             max rip-up/reroute iterations (default 60)
+  -j, --threads <n>       worker threads (default: CPU count, max 12)
   --skip-net <name>       never route this net (repeatable)
   --only-net <name>       route only these nets (repeatable)
   --zones <mode>          auto | ignore | skip   (default auto)
@@ -115,6 +116,7 @@ fn route(args: &[String]) -> Result<()> {
             "--via-cost" => p.via_cost = next(&mut i)?.parse()?,
             "--wrong-way" => p.wrong_way = next(&mut i)?.parse()?,
             "--astar-weight" => p.astar_weight = next(&mut i)?.parse()?,
+            "-j" | "--threads" => p.threads = next(&mut i)?.parse()?,
             "--time" => p.time_limit = next(&mut i)?.parse()?,
             "--iters" => p.max_iters = next(&mut i)?.parse()?,
             "--skip-net" => p.skip_nets.push(next(&mut i)?),
@@ -171,8 +173,11 @@ fn route(args: &[String]) -> Result<()> {
     }
     eng.build_jobs();
     let mut stats = eng.run();
-    let (mut tracks, mut vias) = eng.output();
-    tracewright::post::finish(&b, &eng, &mut tracks, &mut vias);
+    let fin = tracewright::post::finish(&b, &mut eng);
+    let (mut tracks, mut vias) = (fin.tracks, fin.vias);
+    stats.connections_total += fin.zone_need;
+    stats.connections_routed += fin.zone_made;
+    stats.unrouted.extend(fin.zone_fails);
     let dropped = drc::legalise(&b, &mut tracks, &mut vias);
     if !dropped.is_empty() {
         eprintln!("warning: discarded routing of {} net(s) that failed the final DRC: {}", dropped.len(), dropped.join(", "));
