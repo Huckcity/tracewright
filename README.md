@@ -11,6 +11,27 @@ DRC**, not ours.
 ![Tracewright routing a 4-layer board](docs/img/four-layer.png)
 
 <!-- BENCHMARK:START -->
+## Benchmark
+
+The 13 demo boards that ship with KiCad, with their human routing stripped, routed by Tracewright and judged by `kicad-cli pcb drc` (zones refilled). **10 of 13 boards come back fully connected with zero DRC violations; across all boards 2678 of 2699 unrouted connections were made (99.2%) with 0 violations.**
+
+| Board | Layers | Nets | KiCad unconnected before → after | DRC violations | Vias (human) | Track mm (human) | Time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ecc83 (tube amp) | 2 | 9 | 14 → **0** | 0 | 2 (0) | 250 (211) | 0 s |
+| sonde xilinx | 2 | 26 | 48 → **0** | 0 | 15 (3) | 687 (638) | 1 s |
+| complex_hierarchy | 2 | 50 | 87 → **0** | 0 | 6 (0) | 1,329 (1,265) | 3 s |
+| pic_programmer | 2 | 34 | 86 → **0** | 0 | 22 (6) | 1,915 (1,746) | 10 s |
+| StickHub (dense, both sides) | 2 | 45 | 128 → **0** | 0 | 58 (87) | 521 (660) | 3 s |
+| interf_u | 2 | 110 | 164 → **0** | 0 | 88 (84) | 4,480 (5,101) | 12 s |
+| multichannel_mixer | 2 | 79 | 173 → **0** | 0 | 49 (29) | 2,314 (1,959) | 2 s |
+| One-Air-Max | 4 | 120 | 316 → **1** | 0 | 236 (410) | 3,447 (3,698) | 69 s |
+| kit-dev-coldfire | 4 | 209 | 478 → **0** | 0 | 319 (253) | 8,477 (9,412) | 86 s |
+| tinytapeout-demo | 4 | 108 | 352 → **8** | 0 | 282 (405) | 7,207 (7,744) | 510 s |
+| video | 4 | 371 | 499 → **0** | 0 | 960 (808) | 33,870 (35,415) | 304 s |
+| CM5 Minima | 6 | 95 | 208 → **0** | 0 | 183 (444) | 2,990 (2,700) | 33 s |
+| RoyalBlue54L Feather | 8 | 68 | 146 → **12** | 0 | 115 (183) | 1,691 (1,507) | 776 s |
+
+Times are wall-clock on a desktop Ryzen 7 5800X. "Nets" counts nets with something to route.
 <!-- BENCHMARK:END -->
 
 ## Install
@@ -131,9 +152,9 @@ counts on are ones KiCad will pour. `--zones ignore` routes zone nets with track
   on `tinytapeout-demo` some RP2040 pins need a 0.23 mm clearance in 0.3 mm of space, and the
   human routing there has 8 clearance violations and 3 shorts by KiCad's own DRC — those
   connections are reported and left for you.
-- Pour prediction can be off where many overlapping zones of different priorities act as wide
-  traces (`One-Air-Max`): a connection the router counted as made through a pour may need a manual
-  touch after the refill. Run DRC after routing.
+- Pour prediction is deliberately pessimistic but not exact. Where many overlapping zones of
+  different priorities act as wide traces (`One-Air-Max`), a connection counted as made through a
+  pour can occasionally need a manual touch after the refill. Run DRC after routing.
 
 ## Benchmark method
 
