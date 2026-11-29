@@ -597,6 +597,10 @@ fn read_zone(z: &Sx, mask_of: &dyn Fn(&[&str]) -> LayerMask, resolve_net: &mut d
         }
     }
     let layers = mask_of(&names);
+    // Teardrops are generated with routing; they are not real zones.
+    if z.child("attr").and_then(|a| a.child("teardrop")).is_some() {
+        return;
+    }
     let poly = z.child("polygon").map(pts_of).unwrap_or_default();
     if poly.len() < 3 || layers == 0 {
         return;
@@ -609,7 +613,26 @@ fn read_zone(z: &Sx, mask_of: &dyn Fn(&[&str]) -> LayerMask, resolve_net: &mut d
         return;
     }
     let net = resolve_net(z, &mut b.nets);
-    b.zones.push(Zone { net, layers, poly });
+    let cp = z.child("connect_pads");
+    let clearance = cp.and_then(|c| c.child_num("clearance")).unwrap_or(0.5);
+    let pad_connect = match cp.and_then(|c| c.args().first()).and_then(|a| a.text()) {
+        Some("no") => 0,
+        Some("thru_hole_only") => 1,
+        Some("yes") => 3,
+        _ => 2,
+    };
+    let fill = z.child("fill");
+    b.zones.push(Zone {
+        net,
+        layers,
+        poly,
+        clearance,
+        min_thickness: z.child_num("min_thickness").unwrap_or(0.25),
+        priority: z.child_num("priority").unwrap_or(0.0) as i64,
+        pad_connect,
+        thermal_gap: fill.and_then(|f| f.child_num("thermal_gap")).unwrap_or(0.5),
+        thermal_spoke: fill.and_then(|f| f.child_num("thermal_bridge_width")).unwrap_or(0.5),
+    });
 }
 
 /// Join loose outline segments into closed loops.
@@ -949,7 +972,7 @@ pub fn strip_routing(text: &str) -> Result<String> {
     let mut cut: Vec<(usize, usize)> = root
         .items()
         .iter()
-        .filter(|c| matches!(c.head(), Some("segment") | Some("arc") | Some("via")))
+        .filter(|c| matches!(c.head(), Some("segment") | Some("arc") | Some("via")) || (c.head() == Some("zone") && c.child("attr").and_then(|a| a.child("teardrop")).is_some()))
         .map(|c| (c.span().start, c.span().end))
         .collect();
     cut.sort();

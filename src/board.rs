@@ -127,6 +127,15 @@ pub struct Zone {
     pub net: usize,
     pub layers: LayerMask,
     pub poly: Vec<P>,
+    /// Clearance from the fill to other nets.
+    pub clearance: f64,
+    pub min_thickness: f64,
+    pub priority: i64,
+    /// How pads join the fill: 0 = not at all, 1 = thermal, through-hole
+    /// pads only, 2 = thermal relief, 3 = solid.
+    pub pad_connect: u8,
+    pub thermal_gap: f64,
+    pub thermal_spoke: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -222,11 +231,15 @@ impl Board {
         }
         d
     }
-    /// Layers that the router may use by default: signal and mixed copper.
+    /// Layers that the router may use by default: the outer layers (they
+    /// carry the pads, whatever their type) and inner signal/mixed layers.
+    /// Inner "power" layers are left to their planes.
     pub fn routable_layers(&self) -> LayerMask {
         let mut m = 0;
+        let n = self.layers.len();
         for (i, l) in self.layers.iter().enumerate() {
-            if matches!(l.kind, LayerKind::Signal | LayerKind::Mixed) {
+            let outer = i == 0 || i + 1 == n;
+            if outer || matches!(l.kind, LayerKind::Signal | LayerKind::Mixed) {
                 m |= 1 << i;
             }
         }

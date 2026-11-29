@@ -23,9 +23,11 @@ ROUTE OPTIONS:
   --iters <n>             max rip-up/reroute iterations (default 60)
   --skip-net <name>       never route this net (repeatable)
   --only-net <name>       route only these nets (repeatable)
-  --zones <mode>          ignore | connect | skip   (default ignore)
-                            connect: a pad touching a zone outline counts as joined to it
-                            skip:    leave nets that own a zone for the pour
+  --zones <mode>          auto | ignore | skip   (default auto)
+                            auto:   predict each pour's fill; pads join it with stubs and
+                                    vias, and split fill islands are stitched together
+                            ignore: route zone nets with tracks like any other net
+                            skip:   leave nets that own a zone entirely to the pour
   --svg <file>            write an SVG preview
   --json <file>           write statistics as JSON
   -v, --verbose
@@ -116,12 +118,14 @@ fn route(args: &[String]) -> Result<()> {
             "--iters" => p.max_iters = next(&mut i)?.parse()?,
             "--skip-net" => p.skip_nets.push(next(&mut i)?),
             "--only-net" => p.only_nets.push(next(&mut i)?),
-            "--zones" => match next(&mut i)?.as_str() {
-                "ignore" => {}
-                "connect" => p.zones_connect = true,
-                "skip" => p.skip_zone_nets = true,
-                o => bail!("--zones: unknown mode '{o}'"),
-            },
+            "--zones" => {
+                p.zones = match next(&mut i)?.as_str() {
+                    "auto" => router::ZoneMode::Auto,
+                    "ignore" => router::ZoneMode::Ignore,
+                    "skip" => router::ZoneMode::Skip,
+                    o => bail!("--zones: unknown mode '{o}'"),
+                }
+            }
             "--svg" => svg_out = Some(next(&mut i)?.into()),
             "--json" => json_out = Some(next(&mut i)?.into()),
             "-v" | "--verbose" => p.verbose = true,
@@ -156,6 +160,13 @@ fn route(args: &[String]) -> Result<()> {
     let mut eng = router::Engine::new(&b, p);
     if verbose {
         eprintln!("grid {}x{}x{} at {:.4} mm, {} routing classes, built in {:.2}s", eng.g.nx, eng.g.ny, eng.g.nl, eng.g.pitch, eng.classes.len(), t0.elapsed().as_secs_f64());
+    }
+    if verbose {
+        for k in 0..eng.classes.len() {
+            let fv = eng.st_via[k].iter().filter(|&&v| v != router::BLOCK).count() as f64 / eng.st_via[k].len() as f64;
+            let ft = eng.st_track[k].iter().filter(|&&v| v != router::BLOCK).count() as f64 / eng.st_track[k].len() as f64;
+            eprintln!("class {k}: {:?}  track cells usable {:.0}%  via cells usable {:.0}%", eng.classes[k], ft * 100.0, fv * 100.0);
+        }
     }
     eng.build_jobs();
     let mut stats = eng.run();

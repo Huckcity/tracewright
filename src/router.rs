@@ -29,6 +29,17 @@ use crate::grid::Grid;
 pub const FREE: u32 = 0;
 pub const BLOCK: u32 = u32::MAX;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneMode {
+    /// Estimate each zone's fill; pads join it with short stubs and vias,
+    /// and fill islands are stitched together after routing.
+    Auto,
+    /// Route zone nets with tracks like any other net.
+    Ignore,
+    /// Leave nets that own a zone to the pour entirely.
+    Skip,
+}
+
 #[derive(Clone, Debug)]
 pub struct Params {
     /// Grid pitch in mm (auto when `None`).
@@ -49,10 +60,8 @@ pub struct Params {
     pub skip_nets: Vec<String>,
     /// Only route these nets (by name) when non-empty.
     pub only_nets: Vec<String>,
-    /// Treat copper zones as already-connected terminals of their net.
-    pub zones_connect: bool,
-    /// Skip nets that own a zone entirely (they will be connected by pour).
-    pub skip_zone_nets: bool,
+    /// How copper zones (pours, planes) take part in routing.
+    pub zones: ZoneMode,
     pub verbose: bool,
 }
 
@@ -68,8 +77,7 @@ impl Default for Params {
             time_limit: 600.0,
             skip_nets: vec![],
             only_nets: vec![],
-            zones_connect: false,
-            skip_zone_nets: false,
+            zones: ZoneMode::Auto,
             verbose: false,
         }
     }
@@ -90,6 +98,10 @@ pub struct Terminal {
     pub nodes: Vec<u32>,
     pub center: P,
     pub label: String,
+    /// Copper of the terminal: (shapes, layers, is_zone).
+    pub raw: Vec<(Vec<Shape>, LayerMask, bool)>,
+    /// Extra grid nodes (zone fill islands, routed copper).
+    pub fixed: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -98,6 +110,11 @@ pub struct Job {
     pub class: usize,
     pub terminals: Vec<Terminal>,
     pub bbox: BBox,
+    /// Terminals found statically unreachable (never retried).
+    pub dead: Vec<bool>,
+    pub dead_before: Vec<bool>,
+    /// Neck-down already attempted.
+    pub necked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,6 +132,7 @@ pub struct NetState {
     pub failed: Vec<usize>,
     pub stamped: bool,
     pub conflict_nodes: usize,
+    pub start: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -140,6 +158,15 @@ pub struct Engine<'a> {
     pub classes: Vec<RClass>,
     /// Board net → routing class.
     pub net_class: Vec<usize>,
+    /// Routing class → its neck-down variant.
+    pub neck_of: Vec<Option<usize>>,
+    /// Zone → class used to estimate its fill.
+    pub zone_class: Vec<usize>,
+    /// Grid layer may carry tracks (false: via-only plane layer).
+    pub planar: Vec<bool>,
+    /// Preferred direction per layer (true = horizontal).
+    pub hpref: Vec<bool>,
+    pub n_planar: usize,
     pub margin: f64,
     pub st_track: Vec<Vec<u32>>,
     pub st_via: Vec<Vec<u32>>,
@@ -158,6 +185,8 @@ pub struct Engine<'a> {
     cur_tgen: u32,
     pub pres_fac: f32,
     pub strict: bool,
+    /// (searches, failed searches, pops, pops in failed searches)
+    pub prof: (usize, usize, usize, usize),
 }
 
 fn mark(cell: &mut u32, net: usize) {
@@ -232,7 +261,20 @@ fn align(b: &Board, p: f64) -> (f64, f64, f64) {
 impl<'a> Engine<'a> {
     pub fn new(b: &'a Board, p: Params) -> Engine<'a> {
         let route_mask = p.layers.unwrap_or_else(|| b.routable_layers()) & b.all_layers();
-        let rl: Vec<usize> = (0..b.layers.len()).filter(|i| route_mask & (1 << i) != 0).collect();
+        // Every copper layer is in the grid; layers outside the routing set
+        // are "via-only" (planes): reachable by vias, no tracks drawn on them.
+        let rl: Vec<usize> = (0..b.layers.len()).collect();
+        let planar: Vec<bool> = (0..b.layers.len()).map(|i| route_mask & (1 << i) != 0).collect();
+        let mut hpref = vec![true; b.layers.len()];
+        {
+            let mut rank = 0;
+            for i in 0..b.layers.len() {
+                if planar[i] {
+                    hpref[i] = rank % 2 == 0;
+                    rank += 1;
+                }
+            }
+        }
         // Routing classes.
         let mut classes: Vec<RClass> = Vec::new();
         let mut net_class = vec![0usize; b.nets.len()];
@@ -253,8 +295,48 @@ impl<'a> Engine<'a> {
             };
             net_class[ni] = idx;
         }
-        // Only keep classes that nets with pads actually use.
-        let g = choose_grid(b, &classes, rl.len(), p.pitch);
+        // Neck-down variants: the same class at the narrowest allowed width.
+        let base_n = classes.len();
+        let min_w = classes.iter().map(|c| c.width).fold(f64::INFINITY, f64::min);
+        let neck_w = if b.rules.min_track_width > 0.0 { b.rules.min_track_width.max(min_w.min(b.rules.min_track_width.max(0.0))) } else { min_w };
+        let neck_w = neck_w.max(b.rules.min_track_width);
+        let mut neck_of: Vec<Option<usize>> = vec![None; base_n];
+        for k in 0..base_n {
+            if classes[k].width > neck_w + 1e-9 {
+                let rc = RClass { width: neck_w, ..classes[k].clone() };
+                let idx = match classes.iter().position(|x| *x == rc) {
+                    Some(i) => i,
+                    None => {
+                        classes.push(rc);
+                        classes.len() - 1
+                    }
+                };
+                neck_of[k] = Some(idx);
+            }
+        }
+        neck_of.resize(classes.len(), None);
+        // Zone-fill classes: a "track" of the zone's minimum thickness at the
+        // zone's clearance approximates where KiCad's fill will land.
+        let mut zone_class = vec![usize::MAX; b.zones.len()];
+        if p.zones == ZoneMode::Auto {
+            for (zi, z) in b.zones.iter().enumerate() {
+                if z.net == 0 {
+                    continue;
+                }
+                let base = classes[net_class[z.net]].clone();
+                let rc = RClass { width: z.min_thickness.max(0.05), via_d: base.via_d, via_drill: base.via_drill, clearance: z.clearance.max(base.clearance) };
+                zone_class[zi] = match classes.iter().position(|x| *x == rc) {
+                    Some(i) => i,
+                    None => {
+                        classes.push(rc);
+                        classes.len() - 1
+                    }
+                };
+            }
+        }
+        neck_of.resize(classes.len(), None);
+        let n_route = route_mask.count_ones() as usize;
+        let g = choose_grid(b, &classes, rl.len().max(n_route), p.pitch);
         let margin = g.pitch * std::f64::consts::FRAC_1_SQRT_2 + 0.0015;
         let nodes = g.nodes();
         let plane = g.plane();
@@ -265,6 +347,11 @@ impl<'a> Engine<'a> {
             rl,
             classes,
             net_class,
+            neck_of,
+            zone_class,
+            n_planar: planar.iter().filter(|&&x| x).count(),
+            planar,
+            hpref,
             margin,
             st_track: vec![vec![FREE; nodes]; nk],
             st_via: vec![vec![FREE; plane]; nk],
@@ -282,6 +369,7 @@ impl<'a> Engine<'a> {
             cur_tgen: 0,
             pres_fac: 0.5,
             strict: false,
+            prof: (0, 0, 0, 0),
             g,
         };
         e.build_static();
@@ -326,8 +414,10 @@ impl<'a> Engine<'a> {
                             let base = li * plane;
                             g.for_shape(s, w2 + c + m, |cell| mark(&mut st[base + cell], pad.net));
                         }
-                        // Vias never overlap a pad, even of their own net.
-                        g.for_shape(s, v2 + c + m, |cell| sv[cell] = BLOCK);
+                        // Vias keep clearance from other nets' pads, may touch
+                        // their own net's pads, but never put a drill in a pad.
+                        g.for_shape(s, v2 + c + m, |cell| mark(&mut sv[cell], pad.net));
+                        g.for_shape(s, rc.via_drill / 2.0 + 0.05 + m, |cell| sv[cell] = BLOCK);
                     }
                 }
                 if let Some(h) = &pad.hole {
@@ -487,147 +577,424 @@ impl<'a> Engine<'a> {
             if !self.p.only_nets.is_empty() && !self.p.only_nets.iter().any(|s| s == name) {
                 continue;
             }
-            if self.p.skip_zone_nets && !zones_of[net].is_empty() {
+            if self.p.zones == ZoneMode::Skip && !zones_of[net].is_empty() {
                 continue;
             }
-            if pads_of[net].len() + tracks_of[net].len() + vias_of[net].len() < 2 {
-                continue;
-            }
-            // Items: pads, tracks, vias (and zones when they count as connected).
-            #[derive(Clone)]
-            enum It {
-                Pad(usize),
-                Trk(usize),
-                Via(usize),
-                Zone(usize),
-            }
-            let mut items: Vec<It> = pads_of[net].iter().map(|&i| It::Pad(i)).collect();
-            items.extend(tracks_of[net].iter().map(|&i| It::Trk(i)));
-            items.extend(vias_of[net].iter().map(|&i| It::Via(i)));
-            if self.p.zones_connect {
-                items.extend(zones_of[net].iter().map(|&i| It::Zone(i)));
-            }
-            let shapes_layers = |it: &It| -> (Vec<Shape>, LayerMask) {
-                match it {
-                    It::Pad(i) => (b.pads[*i].shapes.clone(), b.pads[*i].layers),
-                    It::Trk(i) => (vec![b.tracks[*i].shape()], 1 << b.tracks[*i].layer),
-                    It::Via(i) => (vec![b.vias[*i].shape()], b.vias[*i].layers),
-                    It::Zone(i) => (vec![Shape::polygon(b.zones[*i].poly.clone(), 0.0)], b.zones[*i].layers),
-                }
-            };
-            let n = items.len();
-            let geo: Vec<(Vec<Shape>, LayerMask, BBox)> = items
-                .iter()
-                .map(|it| {
-                    let (s, l) = shapes_layers(it);
-                    let bb = s.iter().fold(BBox::EMPTY, |a, x| a.union(&x.bbox()));
-                    (s, l, bb)
-                })
-                .collect();
-            // Union-find of touching copper.
-            let mut uf: Vec<usize> = (0..n).collect();
-            fn find(uf: &mut Vec<usize>, x: usize) -> usize {
-                let mut r = x;
-                while uf[r] != r {
-                    r = uf[r];
-                }
-                let mut c = x;
-                while uf[c] != r {
-                    let nx = uf[c];
-                    uf[c] = r;
-                    c = nx;
-                }
-                r
-            }
-            for i in 0..n {
-                for j in i + 1..n {
-                    if geo[i].1 & geo[j].1 == 0 || !geo[i].2.overlaps(&geo[j].2) {
-                        continue;
-                    }
-                    // Two pads never connect just by overlapping bboxes unless copper touches.
-                    let touch = geo[i].0.iter().any(|a| geo[j].0.iter().any(|c| a.gap(c) <= 1e-6));
-                    if touch {
-                        let (ri, rj) = (find(&mut uf, i), find(&mut uf, j));
-                        uf[ri] = rj;
-                    }
-                }
-            }
-            let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
-            for i in 0..n {
-                let r = find(&mut uf, i);
-                groups.entry(r).or_default().push(i);
-            }
-            if groups.len() < 2 {
+            let zone_items = if self.p.zones == ZoneMode::Auto { zones_of[net].len() } else { 0 };
+            if pads_of[net].len() + tracks_of[net].len() + vias_of[net].len() + zone_items < 2 {
                 continue;
             }
             let k = self.net_class[net];
-            let rc = &self.classes[k];
-            let mut terminals = Vec::new();
-            let mut bbox = BBox::EMPTY;
-            for (_, members) in groups {
-                let mut nodes: Vec<u32> = Vec::new();
-                let mut label = String::new();
-                let mut center = None;
-                for &mi in &members {
-                    let it = &items[mi];
-                    let (shapes, layers) = (&geo[mi].0, geo[mi].1);
-                    if let It::Pad(pi) = it {
-                        if label.is_empty() {
-                            label = format!("{}.{}", b.pads[*pi].reference, b.pads[*pi].number);
-                            center = Some(b.pads[*pi].pos);
-                        }
-                    }
-                    if center.is_none() {
-                        center = Some(geo[mi].2.center());
-                    }
-                    for li in 0..g.nl {
-                        if layers & (1 << self.rl[li]) == 0 {
-                            continue;
-                        }
-                        let base = li * plane;
-                        for s in shapes {
-                            // Cells whose centre is inside the copper (for
-                            // tracks: within the track width; zones: inside).
-                            let inset = match it {
-                                It::Zone(_) => -(rc.width + rc.clearance),
-                                _ => 0.0,
-                            };
-                            let mut add = |cell: usize| {
-                                let node = base + cell;
-                                if self.track_ok_static(k, node, net) {
-                                    nodes.push(node as u32);
-                                }
-                            };
-                            if let It::Zone(_) = it {
-                                let poly: &[P] = &s.core;
-                                let mut cells = Vec::new();
-                                g.for_polygon_fill(&[poly], |c| cells.push(c));
-                                for c in cells {
-                                    if s.core_dist_point(g.cell_pt(c)) >= 0.0 && poly_inset_ok(poly, g.cell_pt(c), -inset) {
-                                        add(c);
-                                    }
-                                }
-                            } else {
-                                g.for_shape(s, inset, &mut add);
-                            }
-                        }
-                    }
-                }
-                nodes.sort_unstable();
-                nodes.dedup();
-                let center = center.unwrap_or_default();
-                bbox.add(center);
-                if label.is_empty() {
-                    label = format!("({:.2},{:.2})", center.x, center.y);
-                }
-                terminals.push(Terminal { nodes, center, label });
+            let terminals = self.make_terminals(net, k, &[]);
+            // Zone nets stay in play even when their pour joins everything up
+            // front: other nets may split it later.
+            let zone_net = self.is_zone_net(net);
+            if terminals.len() < 2 && !(zone_net && !terminals.is_empty()) {
+                continue;
             }
-            jobs.push(Job { net, class: k, terminals, bbox });
+            let mut bbox = BBox::EMPTY;
+            for t in &terminals {
+                bbox.add(t.center);
+            }
+            let nt = terminals.len();
+            jobs.push(Job { net, class: k, terminals, bbox, dead: vec![false; nt], dead_before: vec![false; nt], necked: false });
         }
         // Short nets first.
         jobs.sort_by(|a, c| (a.bbox.width() + a.bbox.height()).partial_cmp(&(c.bbox.width() + c.bbox.height())).unwrap());
         self.state = vec![NetState::default(); jobs.len()];
         self.jobs = jobs;
+    }
+
+    /// All usable nodes of a terminal for class `k`.
+    pub fn term_nodes(&self, k: usize, net: usize, t: &Terminal) -> Vec<u32> {
+        let mut nodes = self.terminal_nodes(k, net, &t.raw);
+        for &n in &t.fixed {
+            if self.track_ok_static(k, n as usize, net) && (!self.strict || self.dy_track[k][n as usize] == 0) {
+                nodes.push(n);
+            }
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
+    }
+
+    /// Fill islands of `net`'s zones as they would be poured around the
+    /// copper currently in the maps (the net's own stamps must be removed).
+    /// Returns (nodes, pad-connect mode) per island.
+    pub fn zone_islands(&self, net: usize) -> Vec<(Vec<u32>, u8)> {
+        let b = self.b;
+        let g = &self.g;
+        let plane = g.plane();
+        let mut out = Vec::new();
+        let zs: Vec<usize> = (0..b.zones.len()).filter(|&i| b.zones[i].net == net && self.zone_class[i] != usize::MAX).collect();
+        if zs.is_empty() {
+            return out;
+        }
+        let own = net as u32 + 1;
+        let mut cand = vec![0u8; plane];
+        for l in 0..g.nl {
+            let mut any = false;
+            let mut mode = 2u8;
+            for &zi in &zs {
+                let z = &b.zones[zi];
+                if z.layers & (1 << self.rl[l]) == 0 {
+                    continue;
+                }
+                any = true;
+                mode = mode.min(z.pad_connect);
+                let kz = self.zone_class[zi];
+                let base = l * plane;
+                let st = &self.st_track[kz];
+                let dt = &self.dy_track[kz];
+                let poly: &[P] = &z.poly;
+                g.for_polygon_fill(&[poly], |c| {
+                    let v = st[base + c];
+                    if (v == FREE || v == own) && dt[base + c] == 0 {
+                        cand[c] = 1;
+                    }
+                });
+            }
+            if !any {
+                continue;
+            }
+            // Thermal relief rings around the net's own pads hold no fill
+            // (the spokes are checked separately when joining pads).
+            for &zi in &zs {
+                let z = &b.zones[zi];
+                if z.layers & (1 << self.rl[l]) == 0 || z.pad_connect == 3 {
+                    continue;
+                }
+                for pad in b.pads.iter().filter(|p| p.net == net && p.on(self.rl[l])) {
+                    let thermal = z.pad_connect == 2 || (z.pad_connect == 1 && pad.hole.is_some());
+                    let ring = if thermal { z.thermal_gap } else { z.clearance };
+                    for sh in &pad.shapes {
+                        g.for_shape(sh, ring + z.min_thickness / 2.0, |c| cand[c] = 0);
+                    }
+                }
+            }
+            // 4-connected components.
+            let mut stack = Vec::new();
+            for c0 in 0..plane {
+                if cand[c0] != 1 {
+                    continue;
+                }
+                cand[c0] = 2;
+                stack.push(c0);
+                let mut isl = Vec::new();
+                while let Some(c) = stack.pop() {
+                    isl.push((l * plane + c) as u32);
+                    let (x, y) = (c % g.nx, c / g.nx);
+                    let mut try_push = |n: usize| {
+                        if cand[n] == 1 {
+                            cand[n] = 2;
+                            stack.push(n);
+                        }
+                    };
+                    if x > 0 {
+                        try_push(c - 1);
+                    }
+                    if x + 1 < g.nx {
+                        try_push(c + 1);
+                    }
+                    if y > 0 {
+                        try_push(c - g.nx);
+                    }
+                    if y + 1 < g.ny {
+                        try_push(c + g.nx);
+                    }
+                }
+                if isl.len() >= 4 {
+                    out.push((isl, mode));
+                }
+            }
+            cand.iter_mut().for_each(|v| *v = 0);
+        }
+        out
+    }
+
+    /// Group a net's copper into electrically separate terminals: its pads,
+    /// existing tracks and vias, the given routed node sets, and (in zone
+    /// auto mode) the fill islands of its zones.
+    pub fn make_terminals(&self, net: usize, k: usize, routed: &[Vec<u32>]) -> Vec<Terminal> {
+        let b = self.b;
+        let g = &self.g;
+        let plane = g.plane();
+        #[derive(Clone)]
+        enum It {
+            Pad(usize),
+            Trk(usize),
+            Via(usize),
+            Nodes(usize, u8),
+        }
+        let mut items: Vec<It> = Vec::new();
+        let mut geo: Vec<(Vec<Shape>, LayerMask, BBox)> = Vec::new();
+        for (i, p) in b.pads.iter().enumerate() {
+            if p.net == net && !p.shapes.is_empty() {
+                items.push(It::Pad(i));
+                geo.push((p.shapes.clone(), p.layers, p.bbox()));
+            }
+        }
+        for (i, t) in b.tracks.iter().enumerate() {
+            if t.net == net {
+                items.push(It::Trk(i));
+                let s = t.shape();
+                let bb = s.bbox();
+                geo.push((vec![s], 1 << t.layer, bb));
+            }
+        }
+        for (i, v) in b.vias.iter().enumerate() {
+            if v.net == net {
+                items.push(It::Via(i));
+                let s = v.shape();
+                let bb = s.bbox();
+                geo.push((vec![s], v.layers, bb));
+            }
+        }
+        let n_shape = items.len();
+        let mut node_sets: Vec<Vec<u32>> = Vec::new();
+        for r in routed {
+            items.push(It::Nodes(node_sets.len(), 2));
+            node_sets.push(r.clone());
+            geo.push((vec![], 0, BBox::EMPTY));
+        }
+        let n_routed = node_sets.len();
+        if self.p.zones == ZoneMode::Auto {
+            for (isl, mode) in self.zone_islands(net) {
+                items.push(It::Nodes(node_sets.len(), mode));
+                node_sets.push(isl);
+                geo.push((vec![], 0, BBox::EMPTY));
+            }
+        }
+        let n = items.len();
+        let mut uf: Vec<usize> = (0..n).collect();
+        fn find(uf: &mut Vec<usize>, x: usize) -> usize {
+            let mut r = x;
+            while uf[r] != r {
+                r = uf[r];
+            }
+            let mut c = x;
+            while uf[c] != r {
+                let nx = uf[c];
+                uf[c] = r;
+                c = nx;
+            }
+            r
+        }
+        let mut join = |uf: &mut Vec<usize>, i: usize, j: usize| {
+            let (ri, rj) = (find(uf, i), find(uf, j));
+            if ri != rj {
+                uf[ri] = rj;
+            }
+        };
+        // Shape-shape contacts.
+        for i in 0..n_shape {
+            for j in i + 1..n_shape {
+                if geo[i].1 & geo[j].1 == 0 || !geo[i].2.overlaps(&geo[j].2) {
+                    continue;
+                }
+                if geo[i].0.iter().any(|a| geo[j].0.iter().any(|c| a.gap(c) <= 1e-6)) {
+                    join(&mut uf, i, j);
+                }
+            }
+        }
+        // Node-set contacts via an owner map.
+        if !node_sets.is_empty() {
+            let mut owner: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+            let mut owner_vec: Vec<u32> = Vec::new();
+            let total: usize = node_sets.iter().map(|v| v.len()).sum();
+            let dense = total > 200_000;
+            if dense {
+                owner_vec = vec![u32::MAX; g.nodes()];
+            }
+            for (si, set) in node_sets.iter().enumerate() {
+                let it = n_shape + si;
+                for &nd in set {
+                    let prev = if dense {
+                        let p = owner_vec[nd as usize];
+                        owner_vec[nd as usize] = it as u32;
+                        if p == u32::MAX { None } else { Some(p as usize) }
+                    } else {
+                        owner.insert(nd, it)
+                    };
+                    if let Some(p) = prev {
+                        if p != it {
+                            join(&mut uf, p, it);
+                        }
+                    }
+                }
+            }
+            let lookup = |nd: u32| -> Option<usize> {
+                if dense {
+                    let p = owner_vec[nd as usize];
+                    if p == u32::MAX { None } else { Some(p as usize) }
+                } else {
+                    owner.get(&nd).copied()
+                }
+            };
+            // Pads join fill islands through thermal spokes (or solidly).
+            for i in 0..n_shape {
+                let It::Pad(pi) = items[i] else { continue };
+                let pad = &b.pads[pi];
+                for l in 0..g.nl {
+                    if !pad.on(self.rl[l]) {
+                        continue;
+                    }
+                    let Some(z) = b.zones.iter().find(|z| z.net == net && z.layers & (1 << self.rl[l]) != 0) else { continue };
+                    let thermal = z.pad_connect == 2 || (z.pad_connect == 1 && pad.hole.is_some());
+                    if !(thermal || z.pad_connect == 3) {
+                        continue;
+                    }
+                    let mut hits = Vec::new();
+                    if z.pad_connect == 3 {
+                        for sh in &pad.shapes {
+                            g.for_shape(sh, z.min_thickness / 2.0 + g.pitch, |c| {
+                                if let Some(o) = lookup((l * plane + c) as u32) {
+                                    hits.push(o);
+                                }
+                            });
+                        }
+                    } else {
+                        for q in spoke_ends(pad, z.thermal_gap + z.min_thickness / 2.0 + g.pitch) {
+                            let (x, y) = g.nearest(q);
+                            if let Some(o) = lookup((l * plane + y * g.nx + x) as u32) {
+                                hits.push(o);
+                            }
+                        }
+                    }
+                    for o in hits {
+                        if let It::Nodes(si, _) = items[o] {
+                            if si >= n_routed {
+                                join(&mut uf, i, o);
+                            }
+                        }
+                    }
+                }
+            }
+            // Copper touching routed copper or islands directly.
+            for i in 0..n_shape {
+                let is_pad = matches!(items[i], It::Pad(_));
+                for l in 0..g.nl {
+                    if geo[i].1 & (1 << self.rl[l]) == 0 {
+                        continue;
+                    }
+                    for s in &geo[i].0 {
+                        let mut hits = Vec::new();
+                        // Cells touching the copper (a small reach so tiny pads still register).
+                        g.for_shape(s, g.pitch * 0.75, |c| {
+                            if let Some(o) = lookup((l * plane + c) as u32) {
+                                hits.push(o);
+                            }
+                        });
+                        for o in hits {
+                            if let It::Nodes(si, _) = items[o] {
+                                // Pads meet islands only through spokes (above).
+                                if si >= n_routed && is_pad {
+                                    continue;
+                                }
+                            }
+                            join(&mut uf, i, o);
+                        }
+                    }
+                }
+            }
+        }
+        let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for i in 0..n {
+            let r = find(&mut uf, i);
+            groups.entry(r).or_default().push(i);
+        }
+        let mut terminals = Vec::new();
+        for (_, members) in groups {
+            // Islands that touch nothing are left out: KiCad removes them.
+            let has_item = members.iter().any(|&m| m < n_shape + n_routed);
+            if !has_item {
+                continue;
+            }
+            let mut label = String::new();
+            let mut center = None;
+            let mut raw = Vec::new();
+            let mut fixed = Vec::new();
+            let mut has_zone = false;
+            for &mi in &members {
+                match &items[mi] {
+                    It::Pad(pi) => {
+                        if label.is_empty() {
+                            label = format!("{}.{}", b.pads[*pi].reference, b.pads[*pi].number);
+                            center = Some(b.pads[*pi].pos);
+                        }
+                        raw.push((geo[mi].0.clone(), geo[mi].1, false));
+                    }
+                    It::Trk(_) | It::Via(_) => {
+                        if center.is_none() {
+                            center = Some(geo[mi].2.center());
+                        }
+                        raw.push((geo[mi].0.clone(), geo[mi].1, false));
+                    }
+                    It::Nodes(si, _) => {
+                        if *si >= n_routed {
+                            has_zone = true;
+                        }
+                        fixed.extend_from_slice(&node_sets[*si]);
+                    }
+                }
+            }
+            if center.is_none() {
+                let mut bb = BBox::EMPTY;
+                for &f in fixed.iter().step_by(fixed.len().max(1) / 64 + 1) {
+                    bb.add(g.cell_pt(f as usize % plane));
+                }
+                center = Some(bb.center());
+            }
+            let center = center.unwrap_or_default();
+            if label.is_empty() {
+                label = if has_zone { "zone".to_string() } else { format!("({:.2},{:.2})", center.x, center.y) };
+            } else if has_zone {
+                label.push_str("+zone");
+            }
+            let mut t = Terminal { nodes: vec![], center, label, raw, fixed };
+            t.nodes = self.term_nodes(k, net, &t);
+            terminals.push(t);
+        }
+        terminals
+    }
+
+    /// Grid nodes inside a terminal's copper that class `k` may use for `net`.
+    pub fn terminal_nodes(&self, k: usize, net: usize, raw: &[(Vec<Shape>, LayerMask, bool)]) -> Vec<u32> {
+        let g = &self.g;
+        let plane = g.plane();
+        let rc = &self.classes[k];
+        let mut nodes: Vec<u32> = Vec::new();
+        for (shapes, layers, is_zone) in raw {
+            for li in 0..g.nl {
+                if layers & (1 << self.rl[li]) == 0 {
+                    continue;
+                }
+                let base = li * plane;
+                for s in shapes {
+                    let mut add = |cell: usize| {
+                        let node = base + cell;
+                        if self.track_ok_static(k, node, net) {
+                            nodes.push(node as u32);
+                        }
+                    };
+                    if *is_zone {
+                        let poly: &[P] = &s.core;
+                        let mut cells = Vec::new();
+                        g.for_polygon_fill(&[poly], |c| cells.push(c));
+                        for c in cells {
+                            if poly_inset_ok(poly, g.cell_pt(c), rc.width + rc.clearance) {
+                                add(c);
+                            }
+                        }
+                    } else {
+                        g.for_shape(s, 0.0, &mut add);
+                    }
+                }
+            }
+        }
+        nodes.sort_unstable();
+        nodes.dedup();
+        nodes
     }
 
     // ---- stamping -----------------------------------------------------------
@@ -720,7 +1087,7 @@ impl<'a> Engine<'a> {
     // ---- search -------------------------------------------------------------
 
     /// A* from `sources` to any node marked in the current tree generation.
-    fn search(&mut self, ji: usize, sources: &[u32], tbox: &BBox, window: Option<(usize, usize, usize, usize)>) -> Option<Vec<u32>> {
+    fn search(&mut self, ji: usize, sources: &[u32], tbox: &BBox, window: Option<(usize, usize, usize, usize)>) -> (Option<Vec<u32>>, bool) {
         let net = self.jobs[ji].net;
         let k = self.net_class[net];
         let g = self.g.clone();
@@ -762,7 +1129,7 @@ impl<'a> Engine<'a> {
                 continue;
             }
             if self.tmark[s] == tgen {
-                return Some(vec![s as u32]);
+                return (Some(vec![s as u32]), false);
             }
             self.gen[s] = gen;
             self.gcost[s] = 0.0;
@@ -777,6 +1144,7 @@ impl<'a> Engine<'a> {
         let own = net as u32 + 1;
         let mut found = None;
         let mut pops = 0usize;
+        let mut hit_window = false;
         while let Some(Reverse((fbits, node))) = heap.pop() {
             let node = node as usize;
             let f = f32::from_bits(fbits);
@@ -791,11 +1159,16 @@ impl<'a> Engine<'a> {
                 break;
             }
             let cell = node - l * plane;
-            let horiz_pref = l % 2 == 0;
+            let horiz_pref = self.hpref[l];
+            let planar_l = self.planar[l];
             for (di, &(dx, dy)) in DIRS.iter().enumerate() {
+                if !planar_l {
+                    break;
+                }
                 let x2 = x as i64 + dx;
                 let y2 = y as i64 + dy;
                 if x2 < wx0 as i64 || x2 > wx1 as i64 || y2 < wy0 as i64 || y2 > wy1 as i64 {
+                    hit_window = true;
                     continue;
                 }
                 let n2 = (node as i64 + dy * nx as i64 + dx) as usize;
@@ -808,7 +1181,7 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 let mut step = if di < 4 { pitch } else { pitch * std::f32::consts::SQRT_2 * diag };
-                if di < 4 && self.rl.len() > 1 && ((dy == 0) != horiz_pref) {
+                if di < 4 && self.n_planar > 1 && ((dy == 0) != horiz_pref) {
                     step *= wrong;
                 }
                 let cost = step * (1.0 + self.hist[n2]) * (1.0 + pres * occ.min(32) as f32);
@@ -854,7 +1227,13 @@ impl<'a> Engine<'a> {
                 break;
             }
         }
-        let end = found?;
+        self.prof.0 += 1;
+        self.prof.2 += pops;
+        if found.is_none() {
+            self.prof.1 += 1;
+            self.prof.3 += pops;
+        }
+        let Some(end) = found else { return (None, hit_window && window.is_some()) };
         let mut path = vec![end as u32];
         let mut c = end;
         while self.parent[c] != u32::MAX {
@@ -862,26 +1241,95 @@ impl<'a> Engine<'a> {
             path.push(c as u32);
         }
         path.reverse();
-        Some(path)
+        (Some(path), hit_window)
     }
 
     /// Route one net from scratch (its stamps must already be removed).
+    /// Falls back to a narrower "neck-down" width when pins cannot be
+    /// reached at the net's own width.
     fn route_net(&mut self, ji: usize) {
+        let mut st = self.route_net_once(ji);
+        let k = self.jobs[ji].class;
+        if !st.failed.is_empty() && !self.strict && !self.jobs[ji].necked {
+            if let Some(k2) = self.neck_of[k] {
+                // Try the whole net at the neck width; keep it if it connects more.
+                let net = self.jobs[ji].net;
+                let saved_nodes: Vec<Vec<u32>> = self.jobs[ji].terminals.iter().map(|t| t.nodes.clone()).collect();
+                let saved_dead = self.jobs[ji].dead.clone();
+                self.set_class(ji, k2);
+                self.jobs[ji].dead = vec![false; self.jobs[ji].terminals.len()];
+                let st2 = self.route_net_once(ji);
+                if st2.failed.len() < st.failed.len() {
+                    self.jobs[ji].necked = true;
+                    if self.p.verbose {
+                        eprintln!("  neck-down: {} routed at {:.3} mm", self.b.nets[net].name, self.classes[k2].width);
+                    }
+                    st = st2;
+                } else {
+                    self.net_class[net] = k;
+                    self.jobs[ji].class = k;
+                    for (t, n) in self.jobs[ji].terminals.iter_mut().zip(saved_nodes) {
+                        t.nodes = n;
+                    }
+                    self.jobs[ji].dead = saved_dead;
+                    // Do not try again.
+                    self.jobs[ji].necked = true;
+                }
+            }
+        }
+        self.state[ji] = st;
+    }
+
+    fn set_class(&mut self, ji: usize, k: usize) {
+        let net = self.jobs[ji].net;
+        self.net_class[net] = k;
+        self.jobs[ji].class = k;
+        for i in 0..self.jobs[ji].terminals.len() {
+            let nodes = self.term_nodes(k, net, &self.jobs[ji].terminals[i]);
+            self.jobs[ji].terminals[i].nodes = nodes;
+        }
+    }
+
+    fn route_net_once(&mut self, ji: usize) -> NetState {
+        let nt = self.jobs[ji].terminals.len();
+        let mut excluded: Vec<usize> = Vec::new();
+        loop {
+            let st = self.route_from(ji, &excluded);
+            // If nothing joined the start terminal it is probably boxed in:
+            // retry from another one (a few times at most).
+            let joined = nt - st.failed.len();
+            if joined <= 1 && nt > 2 && excluded.len() < 3 && st.paths.is_empty() {
+                if let Some(s) = st.start {
+                    excluded.push(s);
+                    // Undo dead marks set by this attempt.
+                    let saved = self.jobs[ji].dead_before.clone();
+                    self.jobs[ji].dead = saved;
+                    continue;
+                }
+            }
+            return st;
+        }
+    }
+
+    fn route_from(&mut self, ji: usize, excluded: &[usize]) -> NetState {
         let job = self.jobs[ji].clone();
+        self.jobs[ji].dead_before = job.dead.clone();
         let g = self.g.clone();
         let plane = g.plane();
         let nt = job.terminals.len();
         let mut st = NetState::default();
         // Start from the terminal nearest the centroid.
         let cen = job.terminals.iter().fold(P::default(), |a, t| a + t.center) * (1.0 / nt as f64);
-        let usable: Vec<bool> = job.terminals.iter().map(|t| !t.nodes.is_empty()).collect();
+        let usable: Vec<bool> = job.terminals.iter().enumerate().map(|(i, t)| !t.nodes.is_empty() && !job.dead[i]).collect();
         let mut connected = vec![false; nt];
-        let start = (0..nt).filter(|&i| usable[i]).min_by(|&a, &c| job.terminals[a].center.dist(cen).partial_cmp(&job.terminals[c].center.dist(cen)).unwrap());
+        let start = (0..nt)
+            .filter(|&i| usable[i] && !excluded.contains(&i))
+            .min_by(|&a, &c| job.terminals[a].center.dist(cen).partial_cmp(&job.terminals[c].center.dist(cen)).unwrap());
         let Some(start) = start else {
             st.failed = (0..nt).collect();
-            self.state[ji] = st;
-            return;
+            return st;
         };
+        st.start = Some(start);
         self.cur_tgen = self.cur_tgen.wrapping_add(1);
         if self.cur_tgen == 0 {
             self.tmark.iter_mut().for_each(|v| *v = 0);
@@ -927,9 +1375,9 @@ impl<'a> Engine<'a> {
             let both = sbox.union(&tree_box);
             let pad = (both.width() + both.height()) * 0.25 + 2.0;
             let win = g.range(&both.inflate(pad)).map(|(a, b, c, d)| (a.max(1), b.max(1), c.min(g.nx - 2), d.min(g.ny - 2)));
-            let mut path = self.search(ji, &src, &tree_box, win);
-            if path.is_none() {
-                path = self.search(ji, &src, &tree_box, None);
+            let (mut path, hit) = self.search(ji, &src, &tree_box, win);
+            if path.is_none() && hit {
+                path = self.search(ji, &src, &tree_box, None).0;
             }
             match path {
                 Some(p) => {
@@ -955,11 +1403,17 @@ impl<'a> Engine<'a> {
                     tree_pts.push(job.terminals[ti].center);
                     st.paths.push(p);
                 }
-                None => st.failed.push(ti),
+                None => {
+                    st.failed.push(ti);
+                    if !self.strict {
+                        // Without congestion blocking, failure is static: never retry.
+                        self.jobs[ji].dead[ti] = true;
+                    }
+                }
             }
         }
         st.geo = self.paths_to_geo(&st.paths);
-        self.state[ji] = st;
+        st
     }
 
     /// Count a net's nodes that sit in another net's clearance zone; optionally
@@ -1004,18 +1458,32 @@ impl<'a> Engine<'a> {
                 if self.state[ji].stamped {
                     self.stamp(ji, -1);
                 }
+                if self.is_zone_net(self.jobs[ji].net) {
+                    self.refresh_zone_terminals(ji);
+                }
                 self.route_net(ji);
                 self.stamp(ji, 1);
             }
-            // Find conflicted nets.
+            // Find conflicted nets (and zone nets whose pour got split).
             let mut bad = Vec::new();
             let mut total = 0;
             for ji in 0..nj {
-                if self.state[ji].paths.is_empty() {
+                let zone = self.is_zone_net(self.jobs[ji].net);
+                if self.state[ji].paths.is_empty() && !zone {
                     continue;
                 }
                 self.stamp(ji, -1);
-                let c = self.conflicts(ji, hist_fac);
+                let mut c = self.conflicts(ji, hist_fac);
+                if zone && c == 0 {
+                    let k = self.net_class[self.jobs[ji].net];
+                    let sets = self.routed_sets(ji);
+                    let parts = self.make_terminals(self.jobs[ji].net, k, &sets).len();
+                    // A dead pad can never join; only count fresh splits.
+                    let dead = self.jobs[ji].dead.iter().filter(|&&d| d).count();
+                    if parts > 1 + dead {
+                        c = parts - 1 - dead;
+                    }
+                }
                 self.stamp(ji, 1);
                 self.state[ji].conflict_nodes = c;
                 if c > 0 {
@@ -1024,12 +1492,12 @@ impl<'a> Engine<'a> {
                 }
             }
             if self.p.verbose {
-                eprintln!("iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s", to_route.len(), bad.len(), total, self.pres_fac, t0.elapsed().as_secs_f64());
+                eprintln!("iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s  searches {:?}", to_route.len(), bad.len(), total, self.pres_fac, t0.elapsed().as_secs_f64(), self.prof);
             }
             if bad.is_empty() || iter >= self.p.max_iters || t0.elapsed().as_secs_f64() > budget * 0.8 {
                 break;
             }
-            self.pres_fac *= 1.6;
+            self.pres_fac = (self.pres_fac * 1.6).min(200.0);
             to_route = bad;
         }
         // Legalise: rip up conflicted nets (worst first) until none conflict,
@@ -1071,8 +1539,12 @@ impl<'a> Engine<'a> {
                 self.stamp(ji, 1);
             }
         }
+        let (st_total, st_routed, st_unrouted) = self.stitch_zones();
         self.strict = false;
         let mut s = Stats { nets_total: nj, iterations: iter, pitch: self.g.pitch, grid: (self.g.nx, self.g.ny, self.g.nl), ..Default::default() };
+        s.connections_total += st_total;
+        s.connections_routed += st_routed;
+        s.unrouted.extend(st_unrouted);
         for ji in 0..nj {
             let job = &self.jobs[ji];
             let st = &self.state[ji];
@@ -1085,6 +1557,119 @@ impl<'a> Engine<'a> {
         }
         s.seconds = t0.elapsed().as_secs_f64();
         s
+    }
+
+    pub fn is_zone_net(&self, net: usize) -> bool {
+        self.p.zones == ZoneMode::Auto && self.b.zones.iter().enumerate().any(|(i, z)| z.net == net && self.zone_class[i] != usize::MAX)
+    }
+
+    /// Rebuild a zone net's terminals from the pour as it would fill now.
+    fn refresh_zone_terminals(&mut self, ji: usize) {
+        let net = self.jobs[ji].net;
+        let k = self.jobs[ji].class;
+        let terms = self.make_terminals(net, k, &[]);
+        let n = terms.len();
+        self.jobs[ji].terminals = terms;
+        self.jobs[ji].dead = vec![false; n];
+        self.jobs[ji].dead_before = vec![false; n];
+    }
+
+    /// Node sets of a net's routed paths (through vias expanded to every layer).
+    fn routed_sets(&self, ji: usize) -> Vec<Vec<u32>> {
+        let plane = self.g.plane();
+        let mut out = Vec::new();
+        for p in &self.state[ji].paths {
+            let mut set = p.clone();
+            for w in p.windows(2) {
+                if (w[0] as usize) / plane != (w[1] as usize) / plane {
+                    let cell = w[1] as usize % plane;
+                    for l in 0..self.g.nl {
+                        set.push((l * plane + cell) as u32);
+                    }
+                }
+            }
+            out.push(set);
+        }
+        out
+    }
+
+    /// After routing, re-estimate every zone's fill around the final copper
+    /// and connect whatever ended up separated (stray pads, split islands)
+    /// with strict routing. Returns (connections needed, made, failures).
+    pub fn stitch_zones(&mut self) -> (usize, usize, Vec<String>) {
+        let mut total = 0;
+        let mut made = 0;
+        let mut fails = Vec::new();
+        if self.p.zones != ZoneMode::Auto {
+            return (0, 0, fails);
+        }
+        let mut nets: Vec<usize> = self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        nets.retain(|n| !self.p.skip_nets.contains(&self.b.nets[*n].name) && (self.p.only_nets.is_empty() || self.p.only_nets.contains(&self.b.nets[*n].name)));
+        let saved_strict = self.strict;
+        self.strict = true;
+        for pass in 0..2 {
+            for &net in &nets {
+                let ji = self.jobs.iter().position(|j| j.net == net);
+                if let Some(ji) = ji {
+                    if self.state[ji].stamped {
+                        self.stamp(ji, -1);
+                    }
+                }
+                let k = self.net_class[net];
+                let sets = ji.map(|j| self.routed_sets(j)).unwrap_or_default();
+                let terms = self.make_terminals(net, k, &sets);
+                if terms.len() > 1 {
+                    let nt = terms.len();
+                    let mut bbox = BBox::EMPTY;
+                    for t in &terms {
+                        bbox.add(t.center);
+                    }
+                    let tj = self.jobs.len();
+                    self.jobs.push(Job { net, class: k, terminals: terms, bbox, dead: vec![false; nt], dead_before: vec![false; nt], necked: true });
+                    self.state.push(NetState::default());
+                    let st = self.route_net_once(tj);
+                    let failed = st.failed.len().min(nt - 1);
+                    if pass == 1 || ji.is_none() {
+                        // Only the final pass decides what stays unconnected.
+                    }
+                    if pass == 1 {
+                        total += nt - 1;
+                        made += nt - 1 - failed;
+                        for &f in &st.failed {
+                            fails.push(format!("{}: {} (zone stitch)", self.b.nets[net].name, self.jobs[tj].terminals[f].label));
+                        }
+                    }
+                    let tmp = self.jobs.pop().unwrap();
+                    self.state.pop();
+                    match ji {
+                        Some(ji) => {
+                            self.state[ji].paths.extend(st.paths);
+                            let geo = self.paths_to_geo(&self.state[ji].paths);
+                            self.state[ji].geo = geo;
+                        }
+                        None => {
+                            // The net had no job (its zone joined everything at
+                            // the start); keep the stitch routes as its job.
+                            let mut job = tmp;
+                            job.terminals.truncate(1);
+                            self.jobs.push(job);
+                            let mut ns = NetState::default();
+                            ns.geo = self.paths_to_geo(&st.paths);
+                            ns.paths = st.paths;
+                            self.state.push(ns);
+                        }
+                    }
+                }
+                let ji = self.jobs.iter().position(|j| j.net == net);
+                if let Some(ji) = ji {
+                    self.stamp(ji, 1);
+                }
+            }
+        }
+        self.strict = saved_strict;
+        (total, made, fails)
     }
 
     /// Board-level output: tracks and vias for every routed net.
@@ -1118,4 +1703,36 @@ fn poly_inset_ok(poly: &[P], p: P, d: f64) -> bool {
         }
     }
     true
+}
+
+/// Where thermal spokes of a pad land in the surrounding fill: four points
+/// just beyond `reach` from the pad edge, along the pad's axes (diagonals for
+/// round pads, as KiCad draws them).
+pub fn spoke_ends(pad: &Pad, reach: f64) -> Vec<P> {
+    let Some(sh) = pad.shapes.first() else { return vec![] };
+    let base = if sh.core.len() >= 2 {
+        let d = sh.core[1] - sh.core[0];
+        d.y.atan2(d.x)
+    } else {
+        std::f64::consts::FRAC_PI_4
+    };
+    let c = pad.pos;
+    let diag = pad.bbox().width() + pad.bbox().height();
+    (0..4)
+        .map(|i| {
+            let a = base + i as f64 * std::f64::consts::FRAC_PI_2;
+            let d = P::new(a.cos(), a.sin());
+            // Distance from the centre to the pad edge along d.
+            let (mut lo, mut hi) = (0.0, diag);
+            for _ in 0..30 {
+                let mid = (lo + hi) / 2.0;
+                if pad.copper_contains(c + d * mid, 0.0) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            c + d * (lo + reach)
+        })
+        .collect()
 }
