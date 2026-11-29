@@ -18,5 +18,175 @@
    "error": "no output",
    "seconds": 0.0
   }
+ },
+ {
+  "board": "coldfire",
+  "before": 478,
+  "freerouting": {
+   "error": "no output (timeout)",
+   "seconds": 900.2,
+   "status": "timeout"
+  },
+  "tracewright_dsn": {
+   "unconnected": 1,
+   "violations": 0,
+   "by_type": {},
+   "vias": 334,
+   "length_mm": 8508,
+   "seconds": 105.3
+  }
+ },
+ {
+  "board": "complex_hierarchy",
+  "before": 87,
+  "freerouting": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 0,
+   "length_mm": 1007,
+   "seconds": 3.3,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 5,
+   "length_mm": 1323,
+   "seconds": 0.8
+  }
+ },
+ {
+  "board": "ecc83",
+  "before": 14,
+  "freerouting": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 0,
+   "length_mm": 162,
+   "seconds": 2.8,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 2,
+   "length_mm": 250,
+   "seconds": 0.1
+  }
+ },
+ {
+  "board": "interf_u",
+  "before": 164,
+  "freerouting": {
+   "unconnected": 4,
+   "violations": 0,
+   "by_type": {},
+   "vias": 44,
+   "length_mm": 4664,
+   "seconds": 23.8,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 147,
+   "length_mm": 5380,
+   "seconds": 13.4
+  }
+ },
+ {
+  "board": "multichannel",
+  "before": 173,
+  "freerouting": {
+   "unconnected": 0,
+   "violations": 705,
+   "by_type": {
+    "annular_width": 40,
+    "clearance": 226,
+    "track_width": 199,
+    "via_diameter": 40,
+    "via_dangling": 1,
+    "connection_width": 199
+   },
+   "vias": 40,
+   "length_mm": 2219,
+   "seconds": 35.3,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 160,
+   "violations": 179,
+   "by_type": {
+    "annular_width": 8,
+    "clearance": 7,
+    "track_width": 103,
+    "via_diameter": 8,
+    "connection_width": 53
+   },
+   "vias": 8,
+   "length_mm": 442,
+   "seconds": 42.5
+  }
+ },
+ {
+  "board": "openair",
+  "before": 316,
+  "freerouting": {
+   "unconnected": 40,
+   "violations": 198,
+   "by_type": {
+    "clearance": 2,
+    "shorting_items": 3,
+    "drill_out_of_range": 193
+   },
+   "vias": 193,
+   "length_mm": 3567,
+   "seconds": 896.5,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 1,
+   "violations": 216,
+   "by_type": {
+    "shorting_items": 7,
+    "copper_edge_clearance": 10,
+    "drill_out_of_range": 199
+   },
+   "vias": 237,
+   "length_mm": 4182,
+   "seconds": 79.2
+  }
+ },
+ {
+  "board": "pic_programmer",
+  "before": 86,
+  "freerouting": {
+   "unconnected": 1,
+   "violations": 27,
+   "by_type": {
+    "clearance": 2,
+    "track_width": 25
+   },
+   "vias": 0,
+   "length_mm": 1600,
+   "seconds": 14.9,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 11,
+   "by_type": {
+    "clearance": 10,
+    "shorting_items": 1
+   },
+   "vias": 19,
+   "length_mm": 1906,
+   "seconds": 1.7
+  }
  }
 ]

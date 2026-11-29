@@ -102,8 +102,15 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         "info" => {
-            let (b, f) = kicad::load(&PathBuf::from(args.get(1).context("board?")?))?;
-            println!("format version {} ({})", f.version, if f.named_nets { "named nets" } else { "numbered nets" });
+            let pth = PathBuf::from(args.get(1).context("board?")?);
+            let b = if pth.extension().map(|e| e.eq_ignore_ascii_case("dsn")).unwrap_or(false) {
+                println!("Specctra DSN");
+                dsn::load(&pth)?.0
+            } else {
+                let (b, f) = kicad::load(&pth)?;
+                println!("format version {} ({})", f.version, if f.named_nets { "named nets" } else { "numbered nets" });
+                b
+            };
             println!("copper layers: {}", b.layers.iter().map(|l| format!("{} ({:?})", l.name, l.kind)).collect::<Vec<_>>().join(", "));
             println!(
                 "nets: {}  pads: {}  tracks: {}  vias: {}  zones: {}  keepouts: {}",
@@ -282,6 +289,9 @@ fn route_dsn(
 ) -> Result<()> {
     let t0 = Instant::now();
     let (b, f) = dsn::load(input)?;
+    for w in &b.warnings {
+        eprintln!("warning: {w}");
+    }
     if let Some(ls) = &layers {
         let mut m = 0u64;
         for n in ls.split(',') {

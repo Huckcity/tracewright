@@ -330,6 +330,15 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
             }
         }
     }
+    // KiCad writes every rule area as a keepout, including placement-only
+    // areas around whole circuits. An area with pads inside cannot really be
+    // closed to copper, so such keepouts are dropped (with a warning).
+    let before = b.keepouts.len();
+    let pads_pos: Vec<P> = b.pads.iter().map(|p| p.pos).collect();
+    b.keepouts.retain(|k| !pads_pos.iter().any(|&p| crate::geom::point_in_poly(p, &k.poly)));
+    if b.keepouts.len() < before {
+        b.warnings.push(format!("ignored {} DSN keepout(s) that enclose pads (exported placement rule areas)", before - b.keepouts.len()));
+    }
     for pl in structure.children("plane") {
         let nname = pl.args().first().and_then(|a| a.text()).unwrap_or("");
         let net = *net_idx.get(nname).unwrap_or(&0);

@@ -31,6 +31,24 @@ def judge_ses(name, unr, ses, tag):
     length, vias = metrics(out)
     return {"unconnected": s["unconnected"], "violations": s["violations"], "by_type": s["by_type"], "vias": vias, "length_mm": round(length)}
 
+def run_freerouting(b, unr, dsn, timeout):
+    ses = os.path.join(BENCH, "work", b + ".fr.ses")
+    if os.path.exists(ses):
+        os.remove(ses)
+    t0 = time.time()
+    try:
+        subprocess.run(["java", "-Djava.awt.headless=true", "-jar", FR, "--gui.enabled=false", "-de", dsn, "-do", ses, "-mp", "200"],
+                       capture_output=True, text=True, timeout=timeout)
+        status = "ok"
+    except subprocess.TimeoutExpired:
+        status = "timeout"
+    dt = time.time() - t0
+    r = judge_ses(b, unr, ses, "fr") if os.path.exists(ses) else {"error": "no output (" + status + ")"}
+    r["seconds"] = round(dt, 1)
+    r["status"] = status
+    return r
+
+
 def main():
     a = sys.argv[1:]
     timeout, tag = 900, "compare"
@@ -38,7 +56,12 @@ def main():
         i = a.index("--timeout"); timeout = int(a[i + 1]); del a[i:i + 2]
     if "--tag" in a:
         i = a.index("--tag"); tag = a[i + 1]; del a[i:i + 2]
+    tw_only = "--tw-only" in a
+    if tw_only:
+        a.remove("--tw-only")
     boards = a or sorted(os.listdir(os.path.join(BENCH, "corpus")))
+    out_json = os.path.join(BENCH, "results", tag + ".json")
+    prev = {r["board"]: r for r in json.load(open(out_json))} if tw_only and os.path.exists(out_json) else {}
     rows = []
     for b in boards:
         unr = os.path.join(BENCH, "work", "u", b + ".kicad_pcb")
@@ -46,24 +69,10 @@ def main():
         subprocess.run(KPY + [os.path.join(BENCH, "scripts", "export_dsn.py"), unr, dsn], capture_output=True)
         before = len(judge.drc(unr).get("unconnected_items", []))
         row = {"board": b, "before": before}
-        # Freerouting
-        ses = os.path.join(BENCH, "work", b + ".fr.ses")
-        if os.path.exists(ses):
-            os.remove(ses)
-        t0 = time.time()
-        try:
-            subprocess.run(["java", "-Djava.awt.headless=true", "-jar", FR, "--gui.enabled=false", "-de", dsn, "-do", ses, "-mp", "200"],
-                           capture_output=True, text=True, timeout=timeout)
-            fr_status = "ok"
-        except subprocess.TimeoutExpired:
-            fr_status = "timeout"
-        dt = time.time() - t0
-        if os.path.exists(ses):
-            row["freerouting"] = judge_ses(b, unr, ses, "fr")
-        else:
-            row["freerouting"] = {"error": "no output (" + fr_status + ")"}
-        row["freerouting"]["seconds"] = round(dt, 1)
-        row["freerouting"]["status"] = fr_status
+        if tw_only and b in prev:
+            row["freerouting"] = prev[b]["freerouting"]
+        if not (tw_only and "freerouting" in row):
+            row["freerouting"] = run_freerouting(b, unr, dsn, timeout)
         # Tracewright on the same DSN
         ses2 = os.path.join(BENCH, "work", b + ".twdsn.ses")
         t0 = time.time()
@@ -75,7 +84,10 @@ def main():
         f, t = row["freerouting"], row["tracewright_dsn"]
         fmt = lambda r: f"unconn {r.get('unconnected', '?')} viol {r.get('violations', '?')} vias {r.get('vias', '?')} {r.get('length_mm', '?')}mm {r.get('seconds')}s {r.get('error', '')}"
         print(f"{b:18s} before {before:4d} | freerouting: {fmt(f)} {f.get('status')} | tracewright(dsn): {fmt(t)}", flush=True)
-        json.dump(rows, open(os.path.join(BENCH, "results", tag + ".json"), "w"), indent=1)
+        merged = dict(prev)
+        for r in rows:
+            merged[r["board"]] = r
+        json.dump(sorted(merged.values(), key=lambda r: r["board"]) if tw_only else rows, open(out_json, "w"), indent=1)
 
 if __name__ == "__main__":
     main()
