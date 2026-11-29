@@ -78,12 +78,15 @@ shows layers, net classes and rules as Tracewright understands them.
 
 ### Inside KiCad
 
-Copy `kicad-plugin/plugins` into KiCad's plugin folder (*Tools → External Plugins → Open Plugin
-Directory*) as `tracewright`, put the `tracewright` binary on your `PATH` (or set `TRACEWRIGHT_BIN`),
-and restart PCB Editor. A *Tracewright autorouter* button appears on the toolbar. It routes the open
-board — unsaved edits included — and adds the tracks and vias as one undoable step. Press `B` to
-refill zones afterwards. `scripts/package-plugin.sh` builds a Plugin and Content Manager zip with the
-binary inside.
+In KiCad 8 or newer, open *Plugin and Content Manager*, click *Manage…*, add the repository
+`https://huckcity.github.io/tracewright/pcm/repository.json`, then install **Tracewright
+Autorouter**. The package carries the router binary for Linux, macOS and Windows (x86-64 and ARM).
+A *Tracewright autorouter* button appears in PCB Editor's toolbar. It routes the open board, unsaved
+edits included, and adds the tracks and vias as one undoable step. Press `B` to refill zones
+afterwards.
+
+To install by hand instead, download `tracewright-kicad-plugin-*.zip` from the releases page and use
+*Install from File…* in the Plugin and Content Manager.
 
 ### In the browser
 

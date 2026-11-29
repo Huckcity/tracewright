@@ -1,0 +1,22 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1#/definitions/Repository",
+  "name": "Tracewright",
+  "maintainer": {
+    "name": "Tracewright authors",
+    "contact": {
+      "web": "https://github.com/Huckcity/tracewright"
+    }
+  },
+  "packages": {
+    "url": "https://huckcity.github.io/tracewright/pcm/packages.json",
+    "sha256": "8ae45fa698009922b4f84184ccea45fc0e0647e187092204ffd6a1bce5aa6be9",
+    "update_time_utc": "2026-11-29 23:02:09",
+    "update_timestamp": 1795993329
+  },
+  "resources": {
+    "url": "https://huckcity.github.io/tracewright/pcm/resources.zip",
+    "sha256": "aabae052b82b1a87f50039b516953dc7c72eaf2c1e5c184e7fe7e6ad3c45f1ce",
+    "update_time_utc": "2026-11-29 23:02:09",
+    "update_timestamp": 1795993329
+  }
+}

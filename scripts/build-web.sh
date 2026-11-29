@@ -8,4 +8,5 @@ cp web/index.html web/style.css web/app.js web/worker.js web/dist/
 cp docs/icon.svg web/dist/icon.svg
 cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/tracewright.wasm" web/dist/
 cp tests/data/medium_zone_v10.kicad_pcb web/dist/sample.kicad_pcb
+mkdir -p web/dist/pcm && cp web/pcm/* web/dist/pcm/
 echo "web/dist ready ($(du -sh web/dist | cut -f1))"
