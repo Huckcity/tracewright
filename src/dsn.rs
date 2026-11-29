@@ -113,7 +113,7 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
                 let a = s.args();
                 let lname = a.first().and_then(|x| x.text()).unwrap_or("signal");
                 let m = layer_mask(lname);
-                let v = nums(&a[1..]);
+                let v = nums(a.get(1..).unwrap_or(&[]));
                 let shape = match s.head() {
                     Some("circle") => {
                         let d = v.first().copied().unwrap_or(0.0);
@@ -210,7 +210,7 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
             for place in comp.children("place") {
                 let a = place.args();
                 let reference = a.first().and_then(|x| x.text()).unwrap_or("?").to_string();
-                let v = nums(&a[1..]);
+                let v = nums(a.get(1..).unwrap_or(&[]));
                 let (px, py) = (v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0));
                 let back = a.iter().any(|x| x.text() == Some("back"));
                 let rot = a.iter().filter_map(|x| x.num()).nth(2).unwrap_or(0.0);
@@ -292,7 +292,7 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
     let poly_of = |s: &Sx| -> Option<(LayerMask, Vec<P>)> {
         let a = s.args();
         let lname = a.first().and_then(|x| x.text()).unwrap_or("signal");
-        let v = nums(&a[1..]);
+        let v = nums(a.get(1..).unwrap_or(&[]));
         match s.head() {
             Some("rect") if v.len() >= 4 => Some((layer_mask(lname), vec![tp(v[0], v[1]), tp(v[2], v[1]), tp(v[2], v[3]), tp(v[0], v[3])])),
             Some("polygon") | Some("path") if v.len() >= 5 => {
@@ -360,9 +360,9 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
             if let Some(path) = wire.child("path") {
                 let a = path.args();
                 let Some(&li) = a.first().and_then(|x| x.text()).and_then(|n| lidx.get(n)) else { continue };
-                let v = nums(&a[1..]);
+                let v = nums(a.get(1..).unwrap_or(&[]));
                 let width = v.first().copied().unwrap_or(0.0) * k;
-                let pts: Vec<P> = v[1..].chunks(2).filter(|c| c.len() == 2).map(|c| tp(c[0], c[1])).collect();
+                let pts: Vec<P> = v.get(1..).unwrap_or(&[]).chunks(2).filter(|c| c.len() == 2).map(|c| tp(c[0], c[1])).collect();
                 for s in pts.windows(2) {
                     b.tracks.push(Track { a: s[0], b: s[1], width, layer: li, net });
                 }
@@ -371,7 +371,7 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
         for via in w.children("via") {
             let a = via.args();
             let ps = a.first().and_then(|x| x.text()).unwrap_or("");
-            let v = nums(&a[1..]);
+            let v = nums(a.get(1..).unwrap_or(&[]));
             if v.len() < 2 {
                 continue;
             }
