@@ -78,6 +78,8 @@ pub struct Params {
     pub astar_weight: f64,
     /// Worker threads for parallel routing waves.
     pub threads: usize,
+    /// Pre-route exact escapes for fine-pitch pads.
+    pub escapes: bool,
 }
 
 impl Default for Params {
@@ -96,6 +98,7 @@ impl Default for Params {
             verbose: false,
             astar_weight: 1.25,
             threads: default_threads(),
+            escapes: true,
         }
     }
 }

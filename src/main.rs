@@ -22,6 +22,7 @@ ROUTE OPTIONS:
   --time <s>              time budget in seconds (default 600)
   --iters <n>             max rip-up/reroute iterations (default 60)
   -j, --threads <n>       worker threads (default: CPU count, max 12)
+  --no-escapes            do not pre-route escapes for fine-pitch pads
   --skip-net <name>       never route this net (repeatable)
   --only-net <name>       route only these nets (repeatable)
   --zones <mode>          auto | ignore | skip   (default auto)
@@ -167,6 +168,7 @@ fn route(args: &[String]) -> Result<()> {
             "--wrong-way" => p.wrong_way = next(&mut i)?.parse()?,
             "--astar-weight" => p.astar_weight = next(&mut i)?.parse()?,
             "-j" | "--threads" => p.threads = next(&mut i)?.parse()?,
+            "--no-escapes" => p.escapes = false,
             "--time" => p.time_limit = next(&mut i)?.parse()?,
             "--iters" => p.max_iters = next(&mut i)?.parse()?,
             "--skip-net" => p.skip_nets.push(next(&mut i)?),

@@ -13,6 +13,12 @@ use crate::geom::P;
 
 /// Escape segments for pads the grid cannot enter.
 pub fn escapes(b: &Board, grid_tol: f64) -> Vec<Track> {
+    escapes_for(b, grid_tol, None)
+}
+
+/// Escapes for the pads in `only` (indices into `b.pads`), or for every pad
+/// that fails the geometric test when `only` is `None`.
+pub fn escapes_for(b: &Board, grid_tol: f64, only: Option<&[usize]>) -> Vec<Track> {
     let mut chk = Checker::new(b);
     let mut out = Vec::new();
     // Package centres: escapes head away from them.
@@ -22,9 +28,14 @@ pub fn escapes(b: &Board, grid_tol: f64) -> Vec<Track> {
         e.0 = e.0 + p.pos;
         e.1 += 1;
     }
-    for pad in &b.pads {
+    for (pi, pad) in b.pads.iter().enumerate() {
         if pad.net == 0 || pad.hole.is_some() || pad.shapes.len() != 1 {
             continue;
+        }
+        if let Some(o) = only {
+            if !o.contains(&pi) {
+                continue;
+            }
         }
         let Some(layer) = (0..b.layers.len()).find(|&l| pad.on(l)) else { continue };
         let cls = b.class_of(pad.net);
@@ -33,7 +44,7 @@ pub fn escapes(b: &Board, grid_tol: f64) -> Vec<Track> {
         let c = pad.pos;
         // Does a track of class width, wiggled by the grid tolerance, fit at
         // the centre? Then the grid can reach this pad on its own.
-        if chk.track_ok(c, c, w_class + 2.0 * grid_tol, layer, pad.net) {
+        if only.is_none() && chk.track_ok(c, c, w_class + 2.0 * grid_tol, layer, pad.net) {
             continue;
         }
         let sh = &pad.shapes[0];

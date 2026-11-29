@@ -23,8 +23,29 @@ pub struct Routed {
 pub fn route(b0: &Board, p: Params) -> Routed {
     let t0 = crate::clock::Instant::now();
     let verbose = p.verbose;
-    // Escape fine-pitch pads first; the escapes join the board as copper.
-    let esc = crate::escape::escapes(b0, p.pitch.unwrap_or(0.05));
+    // Escape fine-pitch pads first: build the grid once, find pads none of
+    // whose cells a track may use, give exactly those an exact escape, and
+    // rebuild with the escapes as existing copper.
+    let mut esc = Vec::new();
+    if p.escapes {
+        let probe = Engine::new(b0, p.clone());
+        let blocked: Vec<usize> = b0
+            .pads
+            .iter()
+            .enumerate()
+            .filter(|(_, pad)| pad.net != 0 && pad.hole.is_none() && !pad.shapes.is_empty())
+            .filter(|(_, pad)| {
+                // Unreachable even at the neck-down width.
+                let k = probe.net_class[pad.net];
+                let k = probe.neck_of[k].unwrap_or(k);
+                probe.terminal_nodes(k, pad.net, &[(pad.shapes.clone(), pad.layers, false)]).is_empty()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if !blocked.is_empty() {
+            esc = crate::escape::escapes_for(b0, probe.g.pitch, Some(&blocked));
+        }
+    }
     if verbose && !esc.is_empty() {
         eprintln!("{} fine-pitch pad escapes", esc.len());
     }
