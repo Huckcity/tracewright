@@ -31,6 +31,12 @@ def find_binary():
         os.path.expanduser(os.path.join("~", ".cargo", "bin", exe)),
     ):
         if os.path.isfile(cand):
+            # Package managers do not always keep the executable bit.
+            if platform.system() != "Windows" and not os.access(cand, os.X_OK):
+                try:
+                    os.chmod(cand, 0o755)
+                except OSError:
+                    pass
             return cand
     found = shutil.which(exe)
     if found:

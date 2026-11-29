@@ -1,6 +1,6 @@
 [package]
 name = "tracewright"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "A fast, open-source PCB autorouter for KiCad boards"
 license = "MIT"
