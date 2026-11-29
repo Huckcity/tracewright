@@ -188,5 +188,74 @@
    "length_mm": 1906,
    "seconds": 1.7
   }
+ },
+ {
+  "board": "royalblue54l",
+  "before": 146,
+  "freerouting": {
+   "error": "no output (timeout)",
+   "seconds": 900.2,
+   "status": "timeout"
+  },
+  "tracewright_dsn": {
+   "unconnected": 7,
+   "violations": 48,
+   "by_type": {
+    "hole_clearance": 42,
+    "hole_to_hole": 4,
+    "connection_width": 2
+   },
+   "vias": 112,
+   "length_mm": 1613,
+   "seconds": 179.0
+  }
+ },
+ {
+  "board": "sonde",
+  "before": 48,
+  "freerouting": {
+   "unconnected": 1,
+   "violations": 2,
+   "by_type": {
+    "clearance": 2
+   },
+   "vias": 6,
+   "length_mm": 596,
+   "seconds": 4.5,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 2,
+   "by_type": {
+    "shorting_items": 2
+   },
+   "vias": 17,
+   "length_mm": 703,
+   "seconds": 0.3
+  }
+ },
+ {
+  "board": "stickhub",
+  "before": 128,
+  "freerouting": {
+   "unconnected": 1,
+   "violations": 7,
+   "by_type": {
+    "track_width": 7
+   },
+   "vias": 66,
+   "length_mm": 589,
+   "seconds": 255.4,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 70,
+   "length_mm": 679,
+   "seconds": 3.7
+  }
  }
 ]

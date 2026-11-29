@@ -390,7 +390,9 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
             b.vias.push(Via { at: tp(v[0], v[1]), diameter: d, drill: h, net, layers: all });
         }
     }
-    b.rules = Rules { hole_to_hole: 0.25, ..Default::default() };
+    // DSN carries no edge clearance; keep copper a default clearance away.
+    let edge = b.classes.first().map(|c| c.clearance).unwrap_or(0.2);
+    b.rules = Rules { hole_to_hole: 0.25, edge_clearance: edge, ..Default::default() };
     Ok((b, DsnFile { name, mm_per_unit: k, layer_names, class_via, via_dia }))
 }
 
