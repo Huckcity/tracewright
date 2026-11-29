@@ -1,0 +1,49 @@
+[
+ {
+  "board": "sonde",
+  "before": 48,
+  "freerouting": {
+   "unconnected": 1,
+   "violations": 2,
+   "by_type": {
+    "clearance": 1,
+    "shorting_items": 1
+   },
+   "vias": 6,
+   "length_mm": 596,
+   "seconds": 4.5,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 2,
+   "by_type": {
+    "shorting_items": 2
+   },
+   "vias": 17,
+   "length_mm": 703,
+   "seconds": 0.3
+  }
+ },
+ {
+  "board": "ecc83",
+  "before": 14,
+  "freerouting": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 0,
+   "length_mm": 162,
+   "seconds": 2.8,
+   "status": "ok"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 2,
+   "length_mm": 250,
+   "seconds": 0.1
+  }
+ }
+]

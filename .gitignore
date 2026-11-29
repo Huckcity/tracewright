@@ -7,3 +7,6 @@ target-dev/
 kicad-plugin/plugins/bin/
 dist/
 web/dist/
+__pycache__/
+*.pyc
+*.kicad_prl

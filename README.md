@@ -8,6 +8,8 @@ result back without touching anything else in the file. Every track and via it e
 checked by an exact geometric design-rule check, and the benchmark below is judged by **KiCad's own
 DRC**, not ours.
 
+**[Try it in your browser →](https://huckcity.github.io/tracewright/)** — drop a `.kicad_pcb`, get it routed; nothing is uploaded.
+
 ![Tracewright routing a 4-layer board](docs/img/four-layer.png)
 
 <!-- BENCHMARK:START -->
@@ -85,10 +87,11 @@ binary inside.
 
 ### In the browser
 
-`scripts/build-web.sh` builds `web/dist/`, a static page that runs the router as WebAssembly in a
-Web Worker: drop a `.kicad_pcb` (and its `.kicad_pro`), watch it route, preview the result and
-download the routed board. Nothing is uploaded anywhere. It runs single-threaded, so it suits small
-and medium boards; deploy the folder to any static host.
+[huckcity.github.io/tracewright](https://huckcity.github.io/tracewright/) runs the router as
+WebAssembly in a Web Worker: drop a `.kicad_pcb` (and its `.kicad_pro`), watch it route, preview the
+result and download the routed board. Nothing is uploaded anywhere. It runs single-threaded, so it
+suits small and medium boards. `scripts/build-web.sh` builds the same page into `web/dist/` for any
+static host.
 
 ### As a Freerouting replacement
 
