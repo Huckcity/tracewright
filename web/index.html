@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracewright — open-source PCB autorouter for KiCad</title>
+<meta name="description" content="Route a KiCad board in your browser. Tracewright is a fast, open-source autorouter and Freerouting replacement; every result is checked by an exact design-rule check.">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="28" height="28"> tracewright</a>
+  <nav><a href="#how">How it works</a><a href="#bench">Benchmark</a><a href="https://github.com/Huckcity/tracewright">GitHub</a></nav>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="copy">
+      <p class="kicker">Open-source autorouter · KiCad 5–10 · Specctra DSN</p>
+      <h1>Drop a board.<br>Get it <em>routed</em>.</h1>
+      <p class="lede">Tracewright routes every unconnected net of a KiCad board on as many layers as it has, respects your net classes, keep-outs and copper pours, and proves each track with an exact design-rule check. It runs right here in your browser: your board never leaves this page.</p>
+      <p class="fine">For big boards use the native app or the KiCad plugin: they run on every core.</p>
+    </div>
+    <div class="bench" id="drop" tabindex="0" aria-label="Drop a .kicad_pcb file here">
+      <div class="drop-idle">
+        <svg class="drop-art" viewBox="0 0 120 80" aria-hidden="true"><path d="M8 62H38L62 18H112" /><path class="b" d="M8 18H30L48 50H112"/><circle cx="8" cy="62" r="6"/><circle cx="112" cy="18" r="6"/><circle cx="8" cy="18" r="5"/><circle cx="112" cy="50" r="5"/></svg>
+        <p class="drop-title">Drop a <code>.kicad_pcb</code> here</p>
+        <p class="drop-sub">Add its <code>.kicad_pro</code> too for your net classes. Or <button class="link" id="pick">choose files</button> · <button class="link" id="sample">try a sample board</button></p>
+        <input type="file" id="file" accept=".kicad_pcb,.kicad_pro" multiple hidden>
+      </div>
+      <div class="drop-busy" hidden>
+        <div class="trace-spinner" aria-hidden="true"></div>
+        <p class="drop-title">Routing <span id="busy-name"></span>…</p>
+        <p class="drop-sub mono" id="busy-clock">0.0 s</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="opts" aria-label="Options">
+    <label>Time budget <select id="opt-time"><option value="30">30 s</option><option value="120" selected>2 min</option><option value="300">5 min</option></select></label>
+    <label>Copper pours <select id="opt-zones"><option value="auto" selected>predict &amp; join</option><option value="ignore">route as tracks</option><option value="skip">leave to pour</option></select></label>
+    <label>Via cost <select id="opt-via"><option value="1">cheap</option><option value="2" selected>normal</option><option value="4">expensive</option></select></label>
+    <label class="check"><input type="checkbox" id="opt-rip"> Remove existing routing first</label>
+  </section>
+
+  <section class="result" id="result" hidden>
+    <div class="result-head">
+      <div>
+        <h2 id="r-title">Routed</h2>
+        <p class="mono" id="r-stats"></p>
+      </div>
+      <a class="btn" id="download" download>Download routed board</a>
+    </div>
+    <div class="preview" id="preview"></div>
+    <details id="r-unrouted" hidden><summary>Connections left for you</summary><ul class="mono" id="r-list"></ul></details>
+    <p class="fine">Open the file in KiCad, press <kbd>B</kbd> to refill zones, and run DRC.</p>
+  </section>
+
+  <section class="how" id="how">
+    <h2>How it works</h2>
+    <ol class="steps">
+      <li><b>Exact board model.</b> Every pad shape, rotation and back-side flip, outline arcs, keep-outs, copper text and net classes. On KiCad's own demo boards its 7,000+ pads match pcbnew's to within 2&nbsp;µm.</li>
+      <li><b>Correct-by-construction grid.</b> Clearances are inflated by the sagitta of the longest grid move, so any move between two legal cells is legal along its whole length.</li>
+      <li><b>Negotiated congestion.</b> Weighted A* on all layers with through-vias; overlaps get more expensive each round until every net has its own space.</li>
+      <li><b>Pour-aware.</b> It predicts how each zone will fill (clearance, minimum width, priorities, thermal spokes), joins pins to the pour with short stubs and vias, and stitches islands the routing cut off.</li>
+      <li><b>Pulled tight, then proven.</b> Paths become clean 45° runs, and a final exact DRC checks every track and via against all copper, holes, edges and keep-outs.</li>
+    </ol>
+  </section>
+
+  <section class="benchsec" id="bench">
+    <h2>Judged by KiCad, not by us</h2>
+    <p>The demo boards that ship with KiCad, human routing stripped, routed by Tracewright and checked with <code>kicad-cli pcb drc</code>. Full table and method in the <a href="https://github.com/Huckcity/tracewright#benchmark">README</a>.</p>
+    <div class="cards" id="bench-cards"></div>
+  </section>
+
+  <section class="get">
+    <div><h3>Command line</h3><pre><code>tracewright route board.kicad_pcb</code></pre></div>
+    <div><h3>Freerouting drop-in</h3><pre><code>tracewright -de board.dsn -do board.ses</code></pre></div>
+    <div><h3>KiCad plugin</h3><p>A toolbar button in PCB Editor; results land as one undoable step.</p></div>
+  </section>
+</main>
+
+<footer><span>MIT licensed</span><a href="https://github.com/Huckcity/tracewright">Source on GitHub</a></footer>
+<script src="app.js" type="module"></script>
+</body>
+</html>

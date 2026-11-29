@@ -21,7 +21,7 @@ pub struct Routed {
 /// zone stitching and a final exact DRC that guarantees a violation-free
 /// result.
 pub fn route(b: &Board, p: Params) -> Routed {
-    let t0 = std::time::Instant::now();
+    let t0 = crate::clock::Instant::now();
     let verbose = p.verbose;
     let mut eng = Engine::new(b, p);
     if verbose {

@@ -20,7 +20,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::time::Instant;
+use crate::clock::Instant;
 
 use crate::board::*;
 use crate::geom::{BBox, Shape, P};
@@ -28,6 +28,17 @@ use crate::grid::Grid;
 
 pub const FREE: u32 = 0;
 pub const BLOCK: u32 = u32::MAX;
+
+fn default_threads() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneMode {
@@ -84,7 +95,7 @@ impl Default for Params {
             zones: ZoneMode::Auto,
             verbose: false,
             astar_weight: 1.25,
-            threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12),
+            threads: default_threads(),
         }
     }
 }
@@ -1666,8 +1677,16 @@ impl<'a> Engine<'a> {
 
     /// Conflict counts for every job in parallel (no map mutation).
     fn all_conflicts(&self) -> Vec<(usize, Vec<u32>, Vec<u32>)> {
-        use rayon::prelude::*;
-        (0..self.jobs.len()).into_par_iter().map(|ji| if self.state[ji].paths.is_empty() { (0, vec![], vec![]) } else { self.conflicts_ro(ji) }).collect()
+        let f = |ji: usize| if self.state[ji].paths.is_empty() { (0, vec![], vec![]) } else { self.conflicts_ro(ji) };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            (0..self.jobs.len()).into_par_iter().map(f).collect()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            (0..self.jobs.len()).map(f).collect()
+        }
     }
 
     /// Load job `ji`'s current (old) stamps for its own class into the
