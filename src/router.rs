@@ -475,7 +475,13 @@ impl<'a> Engine<'a> {
                         // Vias keep clearance from other nets' pads, may touch
                         // their own net's pads, but never put a drill in a pad.
                         g.for_shape(s, v2 + c + m, |cell| mark(&mut sv[cell], pad.net));
-                        g.for_shape(s, rc.via_drill / 2.0 + 0.05 + m, |cell| sv[cell] = BLOCK);
+                        // Large pads (exposed/thermal pads) may carry their own
+                        // net's vias; ordinary pads may not (solder wicking).
+                        let bb = s.bbox();
+                        let big = pad.net != 0 && pad.hole.is_none() && bb.width().min(bb.height()) >= 2.0 * rc.via_d;
+                        if !big {
+                            g.for_shape(s, rc.via_drill / 2.0 + 0.05 + m, |cell| sv[cell] = BLOCK);
+                        }
                     }
                 }
                 if let Some(h) = &pad.hole {

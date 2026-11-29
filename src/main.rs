@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use tracewright::{drc, kicad, router, svg};
+use tracewright::{drc, dsn, kicad, router, svg};
 
 const USAGE: &str = "tracewright — open-source PCB autorouter
 
@@ -31,6 +31,7 @@ ROUTE OPTIONS:
                             skip:   leave nets that own a zone entirely to the pour
   --svg <file>            write an SVG preview
   --json <file>           write statistics as JSON
+  --items-json <file>     write the new tracks and vias as JSON (for plugins)
   -v, --verbose
 ";
 
@@ -47,8 +48,45 @@ fn real_main() -> Result<()> {
         print!("{USAGE}");
         return Ok(());
     };
+    // Freerouting-compatible invocation: tracewright -de in.dsn -do out.ses [...]
+    if args.iter().any(|a| a == "-de") {
+        let mut v = vec![];
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "-de" => {
+                    v.push(args[i + 1].clone());
+                    i += 1;
+                }
+                "-do" => {
+                    v.push("-o".into());
+                    v.push(args[i + 1].clone());
+                    i += 1;
+                }
+                "-mt" => {
+                    v.push("--threads".into());
+                    v.push(args[i + 1].clone());
+                    i += 1;
+                }
+                "-mp" | "-l" | "-dct" | "-oit" | "-us" | "-im" | "-ll" | "-host" => i += 1,
+                a if a.starts_with("--") && a.contains('=') => {}
+                a => v.push(a.to_string()),
+            }
+            i += 1;
+        }
+        return route(&v);
+    }
     match cmd.as_str() {
         "route" => route(&args[1..]),
+        "dump-pads" => {
+            let pth = PathBuf::from(args.get(1).context("board?")?);
+            let b = if pth.extension().map(|e| e == "dsn").unwrap_or(false) { dsn::load(&pth)?.0 } else { kicad::load(&pth)?.0 };
+            for p in &b.pads {
+                let bb = p.shapes.iter().fold(tracewright::geom::BBox::EMPTY, |a, s| a.union(&s.bbox()));
+                println!("{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:x}", p.reference, p.number, b.nets[p.net].name, p.pos.x, p.pos.y, bb.min.x, bb.min.y, bb.max.x, bb.max.y, p.layers);
+            }
+            Ok(())
+        }
         "strip" => {
             let (i, o) = (args.get(1).context("input?")?, args.get(2).context("output?")?);
             let t = std::fs::read_to_string(i)?;
@@ -99,6 +137,7 @@ fn route(args: &[String]) -> Result<()> {
     let mut rip = false;
     let mut svg_out: Option<PathBuf> = None;
     let mut json_out: Option<PathBuf> = None;
+    let mut items_out: Option<PathBuf> = None;
     let mut layers: Option<String> = None;
     let mut p = router::Params::default();
     let mut i = 0;
@@ -131,6 +170,7 @@ fn route(args: &[String]) -> Result<()> {
             }
             "--svg" => svg_out = Some(next(&mut i)?.into()),
             "--json" => json_out = Some(next(&mut i)?.into()),
+            "--items-json" => items_out = Some(next(&mut i)?.into()),
             "-v" | "--verbose" => p.verbose = true,
             a if a.starts_with('-') => bail!("unknown option {a}"),
             a => input = Some(a.into()),
@@ -138,6 +178,9 @@ fn route(args: &[String]) -> Result<()> {
         i += 1;
     }
     let input = input.context("no input board given")?;
+    if input.extension().map(|e| e.eq_ignore_ascii_case("dsn")).unwrap_or(false) {
+        return route_dsn(&input, output, p, layers, svg_out, json_out);
+    }
     let t0 = Instant::now();
     let text = std::fs::read_to_string(&input).with_context(|| format!("reading {}", input.display()))?;
     let text = if rip { kicad::strip_routing(&text)? } else { text };
@@ -159,41 +202,16 @@ fn route(args: &[String]) -> Result<()> {
         }
         p.layers = Some(m);
     }
-    let verbose = p.verbose;
-    let mut eng = router::Engine::new(&b, p);
-    if verbose {
-        eprintln!("grid {}x{}x{} at {:.4} mm, {} routing classes, built in {:.2}s", eng.g.nx, eng.g.ny, eng.g.nl, eng.g.pitch, eng.classes.len(), t0.elapsed().as_secs_f64());
-    }
-    if verbose {
-        for k in 0..eng.classes.len() {
-            let fv = eng.st_via[k].iter().filter(|&&v| v != router::BLOCK).count() as f64 / eng.st_via[k].len() as f64;
-            let ft = eng.st_track[k].iter().filter(|&&v| v != router::BLOCK).count() as f64 / eng.st_track[k].len() as f64;
-            eprintln!("class {k}: {:?}  track cells usable {:.0}%  via cells usable {:.0}%", eng.classes[k], ft * 100.0, fv * 100.0);
+    if verbose_flag(&p) {
+        for w in &b.warnings {
+            eprintln!("note: {w}");
         }
     }
-    eng.build_jobs();
-    let mut stats = eng.run();
-    let fin = tracewright::post::finish(&b, &mut eng);
-    let (mut tracks, mut vias) = (fin.tracks, fin.vias);
-    stats.connections_total += fin.zone_need;
-    stats.connections_routed += fin.zone_made;
-    stats.unrouted.extend(fin.zone_fails);
-    let dropped = drc::legalise(&b, &mut tracks, &mut vias);
+    let r = tracewright::route(&b, p);
+    let (tracks, vias, stats, dropped) = (r.tracks, r.vias, r.stats, r.dropped);
     if !dropped.is_empty() {
         eprintln!("warning: discarded routing of {} net(s) that failed the final DRC: {}", dropped.len(), dropped.join(", "));
-        // Recount: those nets' connections are now unrouted.
-        for ji in 0..eng.jobs.len() {
-            let job = &eng.jobs[ji];
-            if dropped.contains(&b.nets[job.net].name) {
-                let routed = job.terminals.len() - 1 - eng.state[ji].failed.len().min(job.terminals.len() - 1);
-                stats.connections_routed -= routed;
-                stats.unrouted.push(format!("{}: discarded by DRC", b.nets[job.net].name));
-            }
-        }
     }
-    stats.vias = vias.len();
-    stats.track_length_mm = drc::length(&tracks);
-    stats.seconds = t0.elapsed().as_secs_f64();
     let out_path = if in_place { input.clone() } else { output.unwrap_or_else(|| input.with_extension("routed.kicad_pcb")) };
     std::fs::write(&out_path, kicad::write_routed(&kf, &b, &tracks, &vias)?)?;
     if !in_place {
@@ -202,8 +220,23 @@ fn route(args: &[String]) -> Result<()> {
         }
     }
     if let Some(sp) = svg_out {
-        let lines = tracewright::post::unrouted_lines(&eng, &dropped);
-        std::fs::write(sp, svg::render(&b, &tracks, &vias, &lines))?;
+        std::fs::write(sp, svg::render(&b, &tracks, &vias, &r.unrouted_lines))?;
+    }
+    if let Some(ip) = items_out {
+        let lname = |l: usize| b.layers[l].name.clone();
+        let t: Vec<serde_json::Value> = tracks
+            .iter()
+            .map(|t| serde_json::json!({"net": b.nets[t.net].name, "layer": lname(t.layer), "x1": t.a.x, "y1": t.a.y, "x2": t.b.x, "y2": t.b.y, "width": t.width}))
+            .collect();
+        let v: Vec<serde_json::Value> = vias
+            .iter()
+            .map(|v| {
+                let lo = v.layers.trailing_zeros() as usize;
+                let hi = (63 - v.layers.leading_zeros() as usize).min(b.layers.len() - 1);
+                serde_json::json!({"net": b.nets[v.net].name, "x": v.at.x, "y": v.at.y, "size": v.diameter, "drill": v.drill, "from": lname(lo), "to": lname(hi)})
+            })
+            .collect();
+        std::fs::write(ip, serde_json::to_string(&serde_json::json!({"tracks": t, "vias": v}))?)?;
     }
     if let Some(jp) = json_out {
         std::fs::write(jp, serde_json::to_string_pretty(&stats)?)?;
@@ -224,4 +257,39 @@ fn route(args: &[String]) -> Result<()> {
     }
     println!("wrote {}", out_path.display());
     Ok(())
+}
+
+fn route_dsn(input: &PathBuf, output: Option<PathBuf>, mut p: router::Params, layers: Option<String>, svg_out: Option<PathBuf>, json_out: Option<PathBuf>) -> Result<()> {
+    let t0 = Instant::now();
+    let (b, f) = dsn::load(input)?;
+    if let Some(ls) = &layers {
+        let mut m = 0u64;
+        for n in ls.split(',') {
+            let li = f.layer_names.iter().position(|x| x == n.trim()).with_context(|| format!("no layer named {n}"))?;
+            m |= 1 << li;
+        }
+        p.layers = Some(m);
+    }
+    let r = tracewright::route(&b, p);
+    let (tracks, vias, mut stats, dropped) = (r.tracks, r.vias, r.stats, r.dropped);
+    if !dropped.is_empty() {
+        eprintln!("warning: discarded routing of {} net(s) that failed the final DRC: {}", dropped.len(), dropped.join(", "));
+    }
+    stats.seconds = t0.elapsed().as_secs_f64();
+    let out = output.unwrap_or_else(|| input.with_extension("ses"));
+    std::fs::write(&out, dsn::write_ses(&f, &b, &tracks, &vias))?;
+    if let Some(sp) = svg_out {
+        std::fs::write(sp, svg::render(&b, &tracks, &vias, &r.unrouted_lines))?;
+    }
+    if let Some(jp) = json_out {
+        std::fs::write(jp, serde_json::to_string_pretty(&stats)?)?;
+    }
+    let pct = if stats.connections_total > 0 { 100.0 * stats.connections_routed as f64 / stats.connections_total as f64 } else { 100.0 };
+    println!("routed {}/{} connections ({:.1}%) · {} vias · {:.0} mm · {:.1}s", stats.connections_routed, stats.connections_total, pct, stats.vias, stats.track_length_mm, stats.seconds);
+    println!("wrote {}", out.display());
+    Ok(())
+}
+
+fn verbose_flag(p: &router::Params) -> bool {
+    p.verbose
 }
