@@ -20,9 +20,17 @@ pub struct Routed {
 /// Route `b` with parameters `p`: negotiated-congestion routing, clean-up,
 /// zone stitching and a final exact DRC that guarantees a violation-free
 /// result.
-pub fn route(b: &Board, p: Params) -> Routed {
+pub fn route(b0: &Board, p: Params) -> Routed {
     let t0 = crate::clock::Instant::now();
     let verbose = p.verbose;
+    // Escape fine-pitch pads first; the escapes join the board as copper.
+    let esc = crate::escape::escapes(b0, p.pitch.unwrap_or(0.05));
+    if verbose && !esc.is_empty() {
+        eprintln!("{} fine-pitch pad escapes", esc.len());
+    }
+    let mut bx = b0.clone();
+    bx.tracks.extend(esc.iter().cloned());
+    let b = &bx;
     let mut eng = Engine::new(b, p);
     if verbose {
         eprintln!(
@@ -39,10 +47,23 @@ pub fn route(b: &Board, p: Params) -> Routed {
     let mut stats = eng.run();
     let fin = post::finish(b, &mut eng);
     let (mut tracks, mut vias) = (fin.tracks, fin.vias);
+    // Keep only escapes something new connects to (or that join two pads).
+    for e in &esc {
+        let used = tracks.iter().any(|t| {
+            t.net == e.net
+                && t.layer == e.layer
+                && (t.a.dist(e.b) < t.width / 2.0 + 1e-6
+                    || t.b.dist(e.b) < t.width / 2.0 + 1e-6
+                    || crate::geom::dist_point_seg(e.b, t.a, t.b) < t.width / 2.0 + 1e-6)
+        }) || vias.iter().any(|v| v.net == e.net && v.at.dist(e.b) < v.diameter / 2.0);
+        if used {
+            tracks.push(e.clone());
+        }
+    }
     stats.connections_total += fin.zone_need;
     stats.connections_routed += fin.zone_made;
     stats.unrouted.extend(fin.zone_fails);
-    let dropped = drc::legalise(b, &mut tracks, &mut vias);
+    let dropped = drc::legalise(b0, &mut tracks, &mut vias);
     if !dropped.is_empty() {
         for ji in 0..eng.jobs.len() {
             let job = &eng.jobs[ji];

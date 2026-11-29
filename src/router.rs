@@ -18,9 +18,9 @@
 //! diagonal move between two legal cells is legal along its whole length
 //! (the distance to any obstacle is 1-Lipschitz along the move).
 
+use crate::clock::Instant;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use crate::clock::Instant;
 
 use crate::board::*;
 use crate::geom::{BBox, Shape, P};
@@ -474,7 +474,10 @@ impl<'a> Engine<'a> {
             let sv = &mut self.st_via[k];
             // Pads.
             for pad in &b.pads {
-                let c = clr(pad.net).max(pad.clearance.unwrap_or(0.0));
+                let c = match pad.clearance {
+                    Some(lc) => rc.clearance.max(lc).max(b.rules.min_clearance),
+                    None => clr(pad.net),
+                };
                 for bl in 0..nl_board {
                     if pad.layers & (1 << bl) == 0 {
                         continue;

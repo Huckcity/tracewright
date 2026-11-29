@@ -155,7 +155,7 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
             // Copper to copper on shared layers.
             if a.net != o.net || a.net == 0 {
                 if a.layers & o.layers != 0 {
-                    let req = b.clearance(a.net, o.net).max(o.local_clear.unwrap_or(0.0));
+                    let req = b.clearance_local(a.net, o.net, o.local_clear);
                     let gap = a.shape.gap(&o.shape);
                     if gap < req - EPS {
                         out.push(Violation {
@@ -354,6 +354,34 @@ impl<'a> Checker<'a> {
         let shape = Shape::capsule(a, b2, width / 2.0);
         self.shape_ok(&shape, 1 << layer, net, None)
     }
+    /// Debug: describe what blocks a shape (or None if it is legal).
+    pub fn why(&self, shape: &Shape, layers: LayerMask, net: usize) -> Option<String> {
+        let b = self.b;
+        let mut cand = Vec::new();
+        self.idx.query(&shape.bbox().inflate(self.reach), &mut cand);
+        for &j in &cand {
+            let o = &self.items[j];
+            if (o.net != net || net == 0) && layers & o.layers != 0 {
+                let req = b.clearance_local(net, o.net, o.local_clear);
+                let gap = shape.gap(&o.shape);
+                if gap < req - EPS {
+                    return Some(format!(
+                        "copper of net {:?} gap {:.4} < {:.4} (local {:?}) core {:?}",
+                        b.nets[o.net].name,
+                        gap,
+                        req,
+                        o.local_clear,
+                        &o.shape.core[..o.shape.core.len().min(4)]
+                    ));
+                }
+            }
+        }
+        if !self.shape_ok(shape, layers, net, None) {
+            return Some("edge/keepout/hole".into());
+        }
+        None
+    }
+
     pub fn shape_ok(&self, shape: &Shape, layers: LayerMask, net: usize, hole: Option<&Shape>) -> bool {
         let b = self.b;
         let mut cand = Vec::new();
@@ -362,7 +390,7 @@ impl<'a> Checker<'a> {
             let o = &self.items[j];
             if o.net != net || net == 0 {
                 if layers & o.layers != 0 {
-                    let req = b.clearance(net, o.net).max(o.local_clear.unwrap_or(0.0));
+                    let req = b.clearance_local(net, o.net, o.local_clear);
                     if shape.gap(&o.shape) < req - EPS {
                         return false;
                     }

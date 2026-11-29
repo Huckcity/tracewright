@@ -5,6 +5,7 @@ pub mod board;
 pub mod clock;
 pub mod drc;
 pub mod dsn;
+pub mod escape;
 pub mod geom;
 pub mod grid;
 pub mod kicad;

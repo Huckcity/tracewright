@@ -1,0 +1,20 @@
+[
+ {
+  "board": "tinytapeout",
+  "layers": 4,
+  "nets": 108,
+  "connections": 617,
+  "routed": 600,
+  "kicad_unconnected": 17,
+  "kicad_unconnected_before": 352,
+  "violations": 1,
+  "violation_types": {
+   "track_dangling": 1
+  },
+  "vias": 279,
+  "length_mm": 7099,
+  "seconds": 790.6,
+  "human_vias": 405,
+  "human_length_mm": 7744
+ }
+]

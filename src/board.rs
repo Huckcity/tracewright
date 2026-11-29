@@ -191,6 +191,14 @@ impl Board {
         let cb = self.class_of(b).clearance;
         ca.max(cb).max(self.rules.min_clearance)
     }
+    /// Clearance between copper of `net` and an item of `other` whose own
+    /// clearance may be overridden locally (KiCad: a local clearance replaces
+    /// the item's net-class value; a pair needs the larger of the two).
+    pub fn clearance_local(&self, net: usize, other: usize, other_local: Option<f64>) -> f64 {
+        let mine = self.class_of(net).clearance;
+        let theirs = other_local.unwrap_or_else(|| self.class_of(other).clearance);
+        mine.max(theirs).max(self.rules.min_clearance)
+    }
     pub fn max_clearance(&self) -> f64 {
         self.classes.iter().map(|c| c.clearance).fold(self.rules.min_clearance, f64::max)
     }
