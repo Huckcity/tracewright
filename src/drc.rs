@@ -81,7 +81,15 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
         }
         if p.shapes.is_empty() {
             if let Some(h) = &p.hole {
-                items.push(Item { shape: Shape::circle(h.core[0], 0.0), layers: 0, net: p.net, hole: Some(h.clone()), plated: p.plated, local_clear: p.clearance, new: None });
+                items.push(Item {
+                    shape: Shape::circle(h.core[0], 0.0),
+                    layers: 0,
+                    net: p.net,
+                    hole: Some(h.clone()),
+                    plated: p.plated,
+                    local_clear: p.clearance,
+                    new: None,
+                });
             }
         }
     }
@@ -89,7 +97,15 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
         items.push(Item { shape: t.shape(), layers: 1 << t.layer, net: t.net, hole: None, plated: true, local_clear: None, new: None });
     }
     for v in &b.vias {
-        items.push(Item { shape: v.shape(), layers: v.layers, net: v.net, hole: Some(Shape::circle(v.at, v.drill / 2.0)), plated: true, local_clear: None, new: None });
+        items.push(Item {
+            shape: v.shape(),
+            layers: v.layers,
+            net: v.net,
+            hole: Some(Shape::circle(v.at, v.drill / 2.0)),
+            plated: true,
+            local_clear: None,
+            new: None,
+        });
     }
     for gr in &b.graphics {
         items.push(Item { shape: gr.shape.clone(), layers: 1 << gr.layer, net: gr.net, hole: None, plated: true, local_clear: None, new: None });
@@ -142,7 +158,15 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
                     let req = b.clearance(a.net, o.net).max(o.local_clear.unwrap_or(0.0));
                     let gap = a.shape.gap(&o.shape);
                     if gap < req - EPS {
-                        out.push(Violation { kind: if gap <= 0.0 { "short" } else { "clearance" }, at: (at.x, at.y), net: name(a.net), other: name(o.net), required: req, actual: gap, item: ni });
+                        out.push(Violation {
+                            kind: if gap <= 0.0 { "short" } else { "clearance" },
+                            at: (at.x, at.y),
+                            net: name(a.net),
+                            other: name(o.net),
+                            required: req,
+                            actual: gap,
+                            item: ni,
+                        });
                         continue;
                     }
                 }
@@ -152,7 +176,15 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
                     if req > 0.0 || !o.plated {
                         let gap = a.shape.gap(h);
                         if gap < req - EPS {
-                            out.push(Violation { kind: "hole_clearance", at: (at.x, at.y), net: name(a.net), other: name(o.net), required: req, actual: gap, item: ni });
+                            out.push(Violation {
+                                kind: "hole_clearance",
+                                at: (at.x, at.y),
+                                net: name(a.net),
+                                other: name(o.net),
+                                required: req,
+                                actual: gap,
+                                item: ni,
+                            });
                             continue;
                         }
                     }
@@ -162,7 +194,15 @@ pub fn check(b: &Board, tracks: &[Track], vias: &[Via]) -> Vec<Violation> {
             if let (Some(h1), Some(h2)) = (&a.hole, &o.hole) {
                 let gap = h1.gap(h2);
                 if gap < b.rules.hole_to_hole - EPS {
-                    out.push(Violation { kind: "hole_to_hole", at: (at.x, at.y), net: name(a.net), other: name(o.net), required: b.rules.hole_to_hole, actual: gap, item: ni });
+                    out.push(Violation {
+                        kind: "hole_to_hole",
+                        at: (at.x, at.y),
+                        net: name(a.net),
+                        other: name(o.net),
+                        required: b.rules.hole_to_hole,
+                        actual: gap,
+                        item: ni,
+                    });
                     continue;
                 }
             }
@@ -213,10 +253,7 @@ pub fn legalise(b: &Board, tracks: &mut Vec<Track>, vias: &mut Vec<Via>) -> Vec<
         if v.is_empty() {
             break;
         }
-        let mut bad_nets: Vec<usize> = v
-            .iter()
-            .map(|x| if x.item < tracks.len() { tracks[x.item].net } else { vias[x.item - tracks.len()].net })
-            .collect();
+        let mut bad_nets: Vec<usize> = v.iter().map(|x| if x.item < tracks.len() { tracks[x.item].net } else { vias[x.item - tracks.len()].net }).collect();
         bad_nets.sort_unstable();
         bad_nets.dedup();
         for &n in &bad_nets {
@@ -244,14 +281,23 @@ pub struct Checker<'a> {
 
 impl<'a> Checker<'a> {
     pub fn new(b: &'a Board) -> Checker<'a> {
-        let mut c = Checker { b, items: Vec::new(), idx: Index::new(2.0), reach: b.max_clearance().max(b.rules.hole_to_hole).max(b.rules.hole_clearance) + 1.0 };
+        let mut c =
+            Checker { b, items: Vec::new(), idx: Index::new(2.0), reach: b.max_clearance().max(b.rules.hole_to_hole).max(b.rules.hole_clearance) + 1.0 };
         for p in &b.pads {
             for s in &p.shapes {
                 c.push(Item { shape: s.clone(), layers: p.layers, net: p.net, hole: p.hole.clone(), plated: p.plated, local_clear: p.clearance, new: None });
             }
             if p.shapes.is_empty() {
                 if let Some(h) = &p.hole {
-                    c.push(Item { shape: Shape::circle(h.core[0], 0.0), layers: 0, net: p.net, hole: Some(h.clone()), plated: p.plated, local_clear: p.clearance, new: None });
+                    c.push(Item {
+                        shape: Shape::circle(h.core[0], 0.0),
+                        layers: 0,
+                        net: p.net,
+                        hole: Some(h.clone()),
+                        plated: p.plated,
+                        local_clear: p.clearance,
+                        new: None,
+                    });
                 }
             }
         }
@@ -259,7 +305,15 @@ impl<'a> Checker<'a> {
             c.push(Item { shape: t.shape(), layers: 1 << t.layer, net: t.net, hole: None, plated: true, local_clear: None, new: None });
         }
         for v in &b.vias {
-            c.push(Item { shape: v.shape(), layers: v.layers, net: v.net, hole: Some(Shape::circle(v.at, v.drill / 2.0)), plated: true, local_clear: None, new: None });
+            c.push(Item {
+                shape: v.shape(),
+                layers: v.layers,
+                net: v.net,
+                hole: Some(Shape::circle(v.at, v.drill / 2.0)),
+                plated: true,
+                local_clear: None,
+                new: None,
+            });
         }
         for gr in &b.graphics {
             c.push(Item { shape: gr.shape.clone(), layers: 1 << gr.layer, net: gr.net, hole: None, plated: true, local_clear: None, new: None });
@@ -280,7 +334,15 @@ impl<'a> Checker<'a> {
         self.push(Item { shape: t.shape(), layers: 1 << t.layer, net: t.net, hole: None, plated: true, local_clear: None, new: Some(0) })
     }
     pub fn add_via(&mut self, v: &Via) -> usize {
-        self.push(Item { shape: v.shape(), layers: v.layers, net: v.net, hole: Some(Shape::circle(v.at, v.drill / 2.0)), plated: true, local_clear: None, new: Some(0) })
+        self.push(Item {
+            shape: v.shape(),
+            layers: v.layers,
+            net: v.net,
+            hole: Some(Shape::circle(v.at, v.drill / 2.0)),
+            plated: true,
+            local_clear: None,
+            new: Some(0),
+        })
     }
     /// Disable an item (it stays in the index but is ignored).
     pub fn remove(&mut self, id: usize) {

@@ -25,7 +25,15 @@ pub fn route(b: &Board, p: Params) -> Routed {
     let verbose = p.verbose;
     let mut eng = Engine::new(b, p);
     if verbose {
-        eprintln!("grid {}x{}x{} at {:.4} mm, {} routing classes, built in {:.2}s", eng.g.nx, eng.g.ny, eng.g.nl, eng.g.pitch, eng.classes.len(), t0.elapsed().as_secs_f64());
+        eprintln!(
+            "grid {}x{}x{} at {:.4} mm, {} routing classes, built in {:.2}s",
+            eng.g.nx,
+            eng.g.ny,
+            eng.g.nl,
+            eng.g.pitch,
+            eng.classes.len(),
+            t0.elapsed().as_secs_f64()
+        );
     }
     eng.build_jobs();
     let mut stats = eng.run();

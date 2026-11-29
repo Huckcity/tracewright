@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use tracewright::{drc, dsn, kicad, router, svg};
+use tracewright::{dsn, kicad, router, svg};
 
 const USAGE: &str = "tracewright — open-source PCB autorouter
 
@@ -83,7 +83,10 @@ fn real_main() -> Result<()> {
             let b = if pth.extension().map(|e| e == "dsn").unwrap_or(false) { dsn::load(&pth)?.0 } else { kicad::load(&pth)?.0 };
             for p in &b.pads {
                 let bb = p.shapes.iter().fold(tracewright::geom::BBox::EMPTY, |a, s| a.union(&s.bbox()));
-                println!("{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:x}", p.reference, p.number, b.nets[p.net].name, p.pos.x, p.pos.y, bb.min.x, bb.min.y, bb.max.x, bb.max.y, p.layers);
+                println!(
+                    "{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:x}",
+                    p.reference, p.number, b.nets[p.net].name, p.pos.x, p.pos.y, bb.min.x, bb.min.y, bb.max.x, bb.max.y, p.layers
+                );
             }
             Ok(())
         }
@@ -101,7 +104,15 @@ fn real_main() -> Result<()> {
             let (b, f) = kicad::load(&PathBuf::from(args.get(1).context("board?")?))?;
             println!("format version {} ({})", f.version, if f.named_nets { "named nets" } else { "numbered nets" });
             println!("copper layers: {}", b.layers.iter().map(|l| format!("{} ({:?})", l.name, l.kind)).collect::<Vec<_>>().join(", "));
-            println!("nets: {}  pads: {}  tracks: {}  vias: {}  zones: {}  keepouts: {}", b.nets.len() - 1, b.pads.len(), b.tracks.len(), b.vias.len(), b.zones.len(), b.keepouts.len());
+            println!(
+                "nets: {}  pads: {}  tracks: {}  vias: {}  zones: {}  keepouts: {}",
+                b.nets.len() - 1,
+                b.pads.len(),
+                b.tracks.len(),
+                b.vias.len(),
+                b.zones.len(),
+                b.keepouts.len()
+            );
             for c in &b.classes {
                 println!("class {:<12} clearance {:.3}  width {:.3}  via {:.3}/{:.3}", c.name, c.clearance, c.track_width, c.via_diameter, c.via_drill);
             }
@@ -181,7 +192,7 @@ fn route(args: &[String]) -> Result<()> {
     if input.extension().map(|e| e.eq_ignore_ascii_case("dsn")).unwrap_or(false) {
         return route_dsn(&input, output, p, layers, svg_out, json_out);
     }
-    let t0 = Instant::now();
+    let _t0 = Instant::now();
     let text = std::fs::read_to_string(&input).with_context(|| format!("reading {}", input.display()))?;
     let text = if rip { kicad::strip_routing(&text)? } else { text };
     let pro = input.with_extension("kicad_pro");
@@ -259,7 +270,14 @@ fn route(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn route_dsn(input: &PathBuf, output: Option<PathBuf>, mut p: router::Params, layers: Option<String>, svg_out: Option<PathBuf>, json_out: Option<PathBuf>) -> Result<()> {
+fn route_dsn(
+    input: &std::path::Path,
+    output: Option<PathBuf>,
+    mut p: router::Params,
+    layers: Option<String>,
+    svg_out: Option<PathBuf>,
+    json_out: Option<PathBuf>,
+) -> Result<()> {
     let t0 = Instant::now();
     let (b, f) = dsn::load(input)?;
     if let Some(ls) = &layers {
@@ -285,7 +303,10 @@ fn route_dsn(input: &PathBuf, output: Option<PathBuf>, mut p: router::Params, la
         std::fs::write(jp, serde_json::to_string_pretty(&stats)?)?;
     }
     let pct = if stats.connections_total > 0 { 100.0 * stats.connections_routed as f64 / stats.connections_total as f64 } else { 100.0 };
-    println!("routed {}/{} connections ({:.1}%) · {} vias · {:.0} mm · {:.1}s", stats.connections_routed, stats.connections_total, pct, stats.vias, stats.track_length_mm, stats.seconds);
+    println!(
+        "routed {}/{} connections ({:.1}%) · {} vias · {:.0} mm · {:.1}s",
+        stats.connections_routed, stats.connections_total, pct, stats.vias, stats.track_length_mm, stats.seconds
+    );
     println!("wrote {}", out.display());
     Ok(())
 }

@@ -323,7 +323,13 @@ pub fn unrouted_lines(eng: &Engine, dropped: &[String]) -> Vec<(P, P)> {
             if all_dropped && ti == 0 {
                 continue;
             }
-            let other = job.terminals.iter().enumerate().filter(|(i, _)| *i != ti).map(|(_, o)| o.center).min_by(|a, c| a.dist(t.center).partial_cmp(&c.dist(t.center)).unwrap());
+            let other = job
+                .terminals
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != ti)
+                .map(|(_, o)| o.center)
+                .min_by(|a, c| a.dist(t.center).partial_cmp(&c.dist(t.center)).unwrap());
             if let Some(o) = other {
                 out.push((t.center, o));
             }

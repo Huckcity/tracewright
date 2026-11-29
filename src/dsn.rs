@@ -179,11 +179,18 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
         for c in nw.children("class") {
             let cname = c.args().first().and_then(|a| a.text()).unwrap_or("").to_string();
             let (w, cl) = rule_of(c);
-            let via = c.child("circuit").and_then(|ci| ci.child("use_via")).and_then(|u| u.args().first()).and_then(|a| a.text()).unwrap_or(&default_via).to_string();
+            let via =
+                c.child("circuit").and_then(|ci| ci.child("use_via")).and_then(|u| u.args().first()).and_then(|a| a.text()).unwrap_or(&default_via).to_string();
             let (vd, vh) = via_dims_from_name(&via).unwrap_or((dw, dd));
             let vd = via_dia.get(&via).copied().unwrap_or(vd);
             let ci = b.classes.len();
-            b.classes.push(NetClass { name: cname, clearance: cl.or(gc).unwrap_or(0.2), track_width: w.or(gw).unwrap_or(0.25), via_diameter: vd, via_drill: vh });
+            b.classes.push(NetClass {
+                name: cname,
+                clearance: cl.or(gc).unwrap_or(0.2),
+                track_width: w.or(gw).unwrap_or(0.25),
+                via_diameter: vd,
+                via_drill: vh,
+            });
             class_via.push(via);
             for n in c.args().iter().skip(1) {
                 if let Some(t) = n.text() {
@@ -246,10 +253,14 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
                             }
                             m = fm;
                         }
-                        let core: Vec<P> = sh.core.iter().map(|&q| {
-                            let w = xf(q);
-                            tp(w.x, w.y)
-                        }).collect();
+                        let core: Vec<P> = sh
+                            .core
+                            .iter()
+                            .map(|&q| {
+                                let w = xf(q);
+                                tp(w.x, w.y)
+                            })
+                            .collect();
                         let s2 = Shape { core, r: sh.r * k };
                         match groups.iter_mut().find(|g| g.1 == s2) {
                             Some(g) => g.0 |= m,
@@ -260,7 +271,17 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
                     let pos = tp(c.x, c.y);
                     for (m, sh) in groups {
                         let center = if sh.core.len() == 1 { sh.core[0] } else { pos };
-                        b.pads.push(Pad { net, reference: reference.clone(), number: pnum.clone(), pos: center, shapes: vec![sh], layers: m, hole: None, plated: true, clearance: None });
+                        b.pads.push(Pad {
+                            net,
+                            reference: reference.clone(),
+                            number: pnum.clone(),
+                            pos: center,
+                            shapes: vec![sh],
+                            layers: m,
+                            hole: None,
+                            plated: true,
+                            clearance: None,
+                        });
                     }
                 }
             }
@@ -316,7 +337,17 @@ pub fn load_str(text: &str) -> Result<(Board, DsnFile)> {
             if let Some((m, pts)) = poly_of(s) {
                 if pts.len() >= 3 {
                     let clr = b.classes[b.nets[net].class].clearance;
-                    b.zones.push(Zone { net, layers: m, poly: pts, clearance: clr, min_thickness: 0.25, priority: 0, pad_connect: 2, thermal_gap: 0.5, thermal_spoke: 0.5 });
+                    b.zones.push(Zone {
+                        net,
+                        layers: m,
+                        poly: pts,
+                        clearance: clr,
+                        min_thickness: 0.25,
+                        priority: 0,
+                        pad_connect: 2,
+                        thermal_gap: 0.5,
+                        thermal_spoke: 0.5,
+                    });
                 }
             }
         }

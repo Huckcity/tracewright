@@ -1,0 +1,134 @@
+# Tracewright
+
+**A fast, open-source PCB autorouter for KiCad — and a drop-in replacement for Freerouting.**
+
+Tracewright reads your KiCad board (`.kicad_pcb` + `.kicad_pro`, KiCad 5 through 10) or any Specctra
+`.dsn` file, routes every unconnected net on as many copper layers as you give it, and writes the
+result back without touching anything else in the file. Every track and via it emits has been
+checked by an exact geometric design-rule check, and the benchmark below is judged by **KiCad's own
+DRC**, not ours.
+
+![Tracewright routing a 4-layer board](docs/img/four-layer.png)
+
+<!-- BENCHMARK:START -->
+<!-- BENCHMARK:END -->
+
+## Install
+
+Download a binary for Linux, macOS or Windows from the
+[releases page](https://github.com/Huckcity/tracewright/releases), or build from source:
+
+```sh
+cargo install --git https://github.com/Huckcity/tracewright
+```
+
+## Use it
+
+### From the command line
+
+```sh
+tracewright route board.kicad_pcb                 # writes board.routed.kicad_pcb
+tracewright route board.kicad_pcb --in-place      # routes into the board itself
+tracewright route board.kicad_pcb --svg preview.svg --json stats.json -v
+```
+
+Keep `board.kicad_pro` next to the board: KiCad 6+ keeps net classes (track widths, clearances, via
+sizes) there. Existing tracks are kept and only missing connections are routed; `--rip-up` starts
+from scratch.
+
+| Option | Meaning |
+|---|---|
+| `-o, --output <file>` | where to write the routed board |
+| `--in-place` | overwrite the input board |
+| `--rip-up` | discard existing tracks and vias first |
+| `--layers F.Cu,B.Cu` | copper layers to route on (default: outer layers plus inner *signal* layers) |
+| `--zones auto\|ignore\|skip` | how copper pours take part (see below) |
+| `--skip-net GND` / `--only-net CLK` | leave nets out / route only some nets (repeatable) |
+| `--via-cost <mm>` | how much track length one via is worth (default 2.0) |
+| `--time <s>` | time budget (default 600) |
+| `-j, --threads <n>` | worker threads |
+| `--pitch <mm>` | routing grid pitch (default: chosen from the design rules) |
+| `--svg <file>`, `--json <file>` | preview image and statistics |
+
+`tracewright strip in.kicad_pcb out.kicad_pcb` removes all routing, `tracewright info board.kicad_pcb`
+shows layers, net classes and rules as Tracewright understands them.
+
+### Inside KiCad
+
+Copy `kicad-plugin/plugins` into KiCad's plugin folder (*Tools → External Plugins → Open Plugin
+Directory*) as `tracewright`, put the `tracewright` binary on your `PATH` (or set `TRACEWRIGHT_BIN`),
+and restart PCB Editor. A *Tracewright autorouter* button appears on the toolbar. It routes the open
+board — unsaved edits included — and adds the tracks and vias as one undoable step. Press `B` to
+refill zones afterwards. `scripts/package-plugin.sh` builds a Plugin and Content Manager zip with the
+binary inside.
+
+### As a Freerouting replacement
+
+Tracewright understands Freerouting's command line, so tools and scripts that call Freerouting can
+call Tracewright instead:
+
+```sh
+tracewright -de board.dsn -do board.ses
+```
+
+Export a DSN from KiCad (*File → Export → Specctra DSN*), route it, then *File → Import → Specctra
+Session*. The native `.kicad_pcb` route is better where it can be: DSN files carry no drill sizes,
+copper text or pour settings, so Tracewright cannot see them in DSN mode (Freerouting can't either).
+
+## Copper pours
+
+With `--zones auto` (the default) Tracewright predicts how each zone will fill around the routing —
+zone clearance, minimum width, zone priorities, pour keep-outs and thermal-relief spokes — and treats
+the predicted fill islands as part of their net. A ground pin then needs only a short stub or a via
+into the pour instead of a track across the board, inner plane layers (`power` layers in KiCad)
+become via-only, and after routing it re-predicts the fill around the final copper and stitches any
+island the routing cut off. The prediction is deliberately a little pessimistic, so connections it
+counts on are ones KiCad will pour. `--zones ignore` routes zone nets with tracks like any other net;
+`--zones skip` leaves them entirely to the pour.
+
+## How it works
+
+1. **Board model.** The KiCad reader builds exact pad geometry for every pad shape (circle, oval,
+   rect, rounded rect, trapezoid, custom polygons), footprint rotation and back-side flipping. On
+   the 13 benchmark boards its 7,000+ pads match `pcbnew`'s to within 2 µm. Board outline arcs, keep-out
+   rule areas, copper text, net classes and board-level minimums are all honoured.
+2. **Grid.** The router works on a fine multi-layer grid whose pitch and origin are chosen from the
+   design rules and aligned to the pads. Each routing class (track width, via, clearance) gets
+   obstacle maps answering "may a track centre (or via centre) of this class sit here?". Clearances
+   are inflated by the *sagitta* of the longest grid move, `pitch²/(4·r_min)` — every forbidden
+   region is a union of discs of radius ≥ `r_min`, so any straight or diagonal move between two legal
+   cells is legal along its whole length. That makes grid paths DRC-correct by construction while
+   losing only a few micrometres of routing space.
+3. **Negotiated congestion.** Nets are routed with weighted A* (octilinear moves, through-vias,
+   per-layer preferred directions) as Steiner trees over their unconnected islands. Overlaps are
+   allowed at first but priced; prices and a per-cell history cost rise each iteration until every
+   net has found its own space (PathFinder). Spatially independent nets route in parallel.
+4. **Fall-backs.** Pins a net's class width cannot reach are retried with a neck-down to the
+   board's minimum width; exposed pads may take vias in the pad; anything still in conflict at the
+   end is ripped up and rerouted strictly.
+5. **Clean-up.** Grid paths are pulled tight into the shortest octilinear runs that pass an exact
+   geometric check, track ends are joined to pad and via centres, and connections made in passing are
+   preserved.
+6. **Proof.** A final exact DRC checks every new track and via against all copper, holes, board
+   edges and keep-outs. A net that fails is dropped rather than shipped (this has not happened on
+   the benchmark).
+
+## Limitations
+
+- Through vias only (no blind, buried or micro vias yet).
+- No differential-pair or length-matched routing yet; such nets are routed as ordinary nets.
+- Custom DRC rules (`.kicad_dru`) are not read; net classes and board minimums are.
+- KiCad 9+ per-layer padstacks are treated conservatively (the main shape on every layer).
+
+## Benchmark method
+
+`bench/` holds the harness. `bench/scripts/fetch_corpus.sh` copies the demo boards that ship with
+KiCad (they are not redistributed here), `bench/run.py` strips each board's human routing, routes it,
+and judges the result with `kicad-cli pcb drc --refill-zones` — zones refilled around the new
+copper, footprint-level issues already present on the unrouted board subtracted. Track length and
+via counts of the human-routed originals are shown for scale; they solve the same problem but under
+constraints (signal integrity, mechanical, taste) that no autorouter knows about.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

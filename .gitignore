@@ -4,3 +4,5 @@ bench/work/
 *.routed.kicad_pcb
 bench/corpus/
 target-dev/
+kicad-plugin/plugins/bin/
+dist/

@@ -382,7 +382,12 @@ impl<'a> Engine<'a> {
                 // Slightly pessimistic (one pitch + 20 µm) so that routes only
                 // count on fill that KiCad will certainly pour.
                 let safety = choose_pitch_hint(&p) + 0.02;
-                let rc = RClass { width: z.min_thickness.max(0.05), via_d: base.via_d, via_drill: base.via_drill, clearance: z.clearance.max(base.clearance) + safety };
+                let rc = RClass {
+                    width: z.min_thickness.max(0.05),
+                    via_d: base.via_d,
+                    via_drill: base.via_drill,
+                    clearance: z.clearance.max(base.clearance) + safety,
+                };
                 zone_class[zi] = match classes.iter().position(|x| *x == rc) {
                     Some(i) => i,
                     None => {
@@ -432,10 +437,6 @@ impl<'a> Engine<'a> {
         };
         e.build_static();
         e
-    }
-
-    fn rlayer_of(&self, board_layer: usize) -> Option<usize> {
-        self.rl.iter().position(|&l| l == board_layer)
     }
 
     /// Rasterise every fixed obstacle into the static maps.
@@ -600,19 +601,13 @@ impl<'a> Engine<'a> {
         let v = self.st_track[k][node];
         v == FREE || v == net as u32 + 1
     }
-    #[inline]
-    fn via_ok_static(&self, k: usize, cell: usize, net: usize) -> bool {
-        let v = self.st_via[k][cell];
-        (v == FREE || v == net as u32 + 1) && (0..self.g.nl).all(|l| self.track_ok_static(k, l * self.g.plane() + cell, net))
-    }
-
     // ---- terminals ----------------------------------------------------------
 
     /// Build routing jobs: one per net with two or more unconnected islands.
     pub fn build_jobs(&mut self) {
         let b = self.b;
         let g = self.g.clone();
-        let plane = g.plane();
+        let _plane = g.plane();
         let nets = b.nets.len();
         let mut pads_of: Vec<Vec<usize>> = vec![vec![]; nets];
         for (i, p) in b.pads.iter().enumerate() {
@@ -815,9 +810,9 @@ impl<'a> Engine<'a> {
         #[derive(Clone)]
         enum It {
             Pad(usize),
-            Trk(usize),
-            Via(usize),
-            Nodes(usize, u8),
+            Trk,
+            Via,
+            Nodes(usize),
         }
         let mut items: Vec<It> = Vec::new();
         let mut geo: Vec<(Vec<Shape>, LayerMask, BBox)> = Vec::new();
@@ -827,17 +822,17 @@ impl<'a> Engine<'a> {
                 geo.push((p.shapes.clone(), p.layers, p.bbox()));
             }
         }
-        for (i, t) in b.tracks.iter().enumerate() {
+        for t in b.tracks.iter() {
             if t.net == net {
-                items.push(It::Trk(i));
+                items.push(It::Trk);
                 let s = t.shape();
                 let bb = s.bbox();
                 geo.push((vec![s], 1 << t.layer, bb));
             }
         }
-        for (i, v) in b.vias.iter().enumerate() {
+        for v in b.vias.iter() {
             if v.net == net {
-                items.push(It::Via(i));
+                items.push(It::Via);
                 let s = v.shape();
                 let bb = s.bbox();
                 geo.push((vec![s], v.layers, bb));
@@ -846,21 +841,21 @@ impl<'a> Engine<'a> {
         let n_shape = items.len();
         let mut node_sets: Vec<Vec<u32>> = Vec::new();
         for r in routed {
-            items.push(It::Nodes(node_sets.len(), 2));
+            items.push(It::Nodes(node_sets.len()));
             node_sets.push(r.clone());
             geo.push((vec![], 0, BBox::EMPTY));
         }
         let n_routed = node_sets.len();
         if self.p.zones == ZoneMode::Auto {
-            for (isl, mode) in self.zone_islands(net) {
-                items.push(It::Nodes(node_sets.len(), mode));
+            for (isl, _mode) in self.zone_islands(net) {
+                items.push(It::Nodes(node_sets.len()));
                 node_sets.push(isl);
                 geo.push((vec![], 0, BBox::EMPTY));
             }
         }
         let n = items.len();
         let mut uf: Vec<usize> = (0..n).collect();
-        fn find(uf: &mut Vec<usize>, x: usize) -> usize {
+        fn find(uf: &mut [usize], x: usize) -> usize {
             let mut r = x;
             while uf[r] != r {
                 r = uf[r];
@@ -873,7 +868,7 @@ impl<'a> Engine<'a> {
             }
             r
         }
-        let mut join = |uf: &mut Vec<usize>, i: usize, j: usize| {
+        let join = |uf: &mut Vec<usize>, i: usize, j: usize| {
             let (ri, rj) = (find(uf, i), find(uf, j));
             if ri != rj {
                 uf[ri] = rj;
@@ -905,7 +900,11 @@ impl<'a> Engine<'a> {
                     let prev = if dense {
                         let p = owner_vec[nd as usize];
                         owner_vec[nd as usize] = it as u32;
-                        if p == u32::MAX { None } else { Some(p as usize) }
+                        if p == u32::MAX {
+                            None
+                        } else {
+                            Some(p as usize)
+                        }
                     } else {
                         owner.insert(nd, it)
                     };
@@ -919,7 +918,11 @@ impl<'a> Engine<'a> {
             let lookup = |nd: u32| -> Option<usize> {
                 if dense {
                     let p = owner_vec[nd as usize];
-                    if p == u32::MAX { None } else { Some(p as usize) }
+                    if p == u32::MAX {
+                        None
+                    } else {
+                        Some(p as usize)
+                    }
                 } else {
                     owner.get(&nd).copied()
                 }
@@ -985,7 +988,7 @@ impl<'a> Engine<'a> {
                         }
                     }
                     for o in hits {
-                        if let It::Nodes(si, _) = items[o] {
+                        if let It::Nodes(si) = items[o] {
                             if si >= n_routed {
                                 join(&mut uf, i, o);
                             }
@@ -1009,7 +1012,7 @@ impl<'a> Engine<'a> {
                             }
                         });
                         for o in hits {
-                            if let It::Nodes(si, _) = items[o] {
+                            if let It::Nodes(si) = items[o] {
                                 // Pads meet islands only through spokes (above).
                                 if si >= n_routed && is_pad {
                                     continue;
@@ -1047,13 +1050,13 @@ impl<'a> Engine<'a> {
                         }
                         raw.push((geo[mi].0.clone(), geo[mi].1, false));
                     }
-                    It::Trk(_) | It::Via(_) => {
+                    It::Trk | It::Via => {
                         if center.is_none() {
                             center = Some(geo[mi].2.center());
                         }
                         raw.push((geo[mi].0.clone(), geo[mi].1, false));
                     }
-                    It::Nodes(si, _) => {
+                    It::Nodes(si) => {
                         if *si >= n_routed {
                             has_zone = true;
                         }
@@ -1212,7 +1215,15 @@ impl<'a> Engine<'a> {
     /// A* from `sources` to any node marked in the scratch's current tree
     /// generation. Read-only on the engine; all mutable state is in `sc`.
     /// Returns the path (source → tree) and whether the window clipped it.
-    fn search(&self, sc: &mut Scratch, job: &Job, strict: bool, sources: &[u32], tbox: &BBox, window: Option<(usize, usize, usize, usize)>) -> (Option<Vec<u32>>, bool) {
+    fn search(
+        &self,
+        sc: &mut Scratch,
+        job: &Job,
+        strict: bool,
+        sources: &[u32],
+        tbox: &BBox,
+        window: Option<(usize, usize, usize, usize)>,
+    ) -> (Option<Vec<u32>>, bool) {
         let net = job.net;
         let k = job.class;
         let g = &self.g;
@@ -1746,7 +1757,7 @@ impl<'a> Engine<'a> {
         let mut waves: Vec<(Vec<usize>, std::collections::HashSet<i64>)> = Vec::new();
         for &ji in &rest {
             let mut cells: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            let mut add_seg = |a: P, b2: P, cells: &mut std::collections::HashSet<i64>| {
+            let add_seg = |a: P, b2: P, cells: &mut std::collections::HashSet<i64>| {
                 let n = ((a.dist(b2) / (cs * 0.5)).ceil() as usize).max(1);
                 for i in 0..=n {
                     let p = a + (b2 - a) * (i as f64 / n as f64);
@@ -1944,7 +1955,15 @@ impl<'a> Engine<'a> {
             }
             if self.p.verbose {
                 let prof = self.scratch.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.prof.0, a.1 + s.prof.1, a.2 + s.prof.2, a.3 + s.prof.3));
-                eprintln!("iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s  searches {:?}", to_route.len(), bad.len(), total, self.pres_fac, t0.elapsed().as_secs_f64(), prof);
+                eprintln!(
+                    "iter {iter}: routed {} nets, {} in conflict ({} nodes), pres {:.2}, {:.1}s  searches {:?}",
+                    to_route.len(),
+                    bad.len(),
+                    total,
+                    self.pres_fac,
+                    t0.elapsed().as_secs_f64(),
+                    prof
+                );
             }
             if bad.is_empty() || iter >= self.p.max_iters || t0.elapsed().as_secs_f64() > budget * 0.8 {
                 break;
@@ -1964,7 +1983,9 @@ impl<'a> Engine<'a> {
             ripped.push(ji);
         }
         self.strict = true;
-        ripped.sort_by(|&a, &c| (self.jobs[a].bbox.width() + self.jobs[a].bbox.height()).partial_cmp(&(self.jobs[c].bbox.width() + self.jobs[c].bbox.height())).unwrap());
+        ripped.sort_by(|&a, &c| {
+            (self.jobs[a].bbox.width() + self.jobs[a].bbox.height()).partial_cmp(&(self.jobs[c].bbox.width() + self.jobs[c].bbox.height())).unwrap()
+        });
         for &ji in &ripped {
             self.route_net(ji);
             self.stamp(ji, 1);
@@ -2048,7 +2069,8 @@ impl<'a> Engine<'a> {
         if self.p.zones != ZoneMode::Auto {
             return (0, 0, fails);
         }
-        let mut nets: Vec<usize> = self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
+        let mut nets: Vec<usize> =
+            self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
         nets.sort_unstable();
         nets.dedup();
         nets.retain(|n| !self.p.skip_nets.contains(&self.b.nets[*n].name) && (self.p.only_nets.is_empty() || self.p.only_nets.contains(&self.b.nets[*n].name)));
@@ -2100,9 +2122,7 @@ impl<'a> Engine<'a> {
                             let mut job = tmp;
                             job.terminals.truncate(1);
                             self.jobs.push(job);
-                            let mut ns = NetState::default();
-                            ns.geo = self.paths_to_geo(&st.paths);
-                            ns.paths = st.paths;
+                            let ns = NetState { geo: self.paths_to_geo(&st.paths), paths: st.paths, ..Default::default() };
                             self.state.push(ns);
                         }
                     }
@@ -2161,7 +2181,8 @@ impl<'a> Engine<'a> {
         if self.p.zones != ZoneMode::Auto {
             return (added, 0, 0, fails);
         }
-        let mut nets: Vec<usize> = self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
+        let mut nets: Vec<usize> =
+            self.b.zones.iter().enumerate().filter(|(i, z)| z.net != 0 && self.zone_class[*i] != usize::MAX).map(|(_, z)| z.net).collect();
         nets.sort_unstable();
         nets.dedup();
         nets.retain(|n| !self.p.skip_nets.contains(&self.b.nets[*n].name) && (self.p.only_nets.is_empty() || self.p.only_nets.contains(&self.b.nets[*n].name)));
@@ -2214,7 +2235,17 @@ impl<'a> Engine<'a> {
         let (cx, cy, r) = (v[0], v[1], v.get(2).copied().unwrap_or(5.0));
         let g = &self.g;
         let plane = g.plane();
-        let mut svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="900" height="900"><rect x="{}" y="{}" width="{}" height="{}" fill="#111"/>"##, cx - r, cy - r, 2.0 * r, 2.0 * r, cx - r, cy - r, 2.0 * r, 2.0 * r);
+        let mut svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{} {} {} {}" width="900" height="900"><rect x="{}" y="{}" width="{}" height="{}" fill="#111"/>"##,
+            cx - r,
+            cy - r,
+            2.0 * r,
+            2.0 * r,
+            cx - r,
+            cy - r,
+            2.0 * r,
+            2.0 * r
+        );
         let cols = ["#d64541", "#e1a91a", "#27ae60", "#2e86de", "#8e44ad", "#16a085"];
         for (ti, t) in terms.iter().enumerate() {
             let col = cols[ti % cols.len()];
@@ -2229,13 +2260,24 @@ impl<'a> Engine<'a> {
                     continue;
                 }
                 let off = l as f64 * g.pitch / (g.nl as f64 + 1.0);
-                svg.push_str(&format!(r#"<rect x="{:.4}" y="{:.4}" width="{:.4}" height="{:.4}" fill="{col}" fill-opacity="0.5"/>"#, p.x - g.pitch / 2.0 + off, p.y - g.pitch / 2.0 + off, g.pitch / 3.0, g.pitch / 3.0));
+                svg.push_str(&format!(
+                    r#"<rect x="{:.4}" y="{:.4}" width="{:.4}" height="{:.4}" fill="{col}" fill-opacity="0.5"/>"#,
+                    p.x - g.pitch / 2.0 + off,
+                    p.y - g.pitch / 2.0 + off,
+                    g.pitch / 3.0,
+                    g.pitch / 3.0
+                ));
             }
         }
         let _ = plane;
         svg.push_str(&format!(r##"<circle cx="{cx}" cy="{cy}" r="0.3" fill="none" stroke="#ff0" stroke-width="0.08"/></svg>"##));
         let _ = std::fs::write(format!("bench/work/islands_{}.svg", self.b.nets[net].name.replace('/', "_")), svg);
-        eprintln!("dumped {} terminals for {}: {:?}", terms.len(), self.b.nets[net].name, terms.iter().map(|t| (&t.label, t.fixed.len(), t.nodes.len())).collect::<Vec<_>>());
+        eprintln!(
+            "dumped {} terminals for {}: {:?}",
+            terms.len(),
+            self.b.nets[net].name,
+            terms.iter().map(|t| (&t.label, t.fixed.len(), t.nodes.len())).collect::<Vec<_>>()
+        );
     }
 
     /// Board-level output: tracks and vias for every routed net.

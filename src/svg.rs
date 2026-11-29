@@ -35,7 +35,11 @@ fn shape_path(s: &Shape, out: &mut String, fill: &str, opacity: f64) {
         }
         _ => {
             let pts: Vec<String> = s.core.iter().map(|p| format!("{:.4},{:.4}", p.x, p.y)).collect();
-            let sw = if s.r > 0.0 { format!(r#" stroke="{fill}" stroke-opacity="{opacity}" stroke-width="{:.4}" stroke-linejoin="round""#, 2.0 * s.r) } else { String::new() };
+            let sw = if s.r > 0.0 {
+                format!(r#" stroke="{fill}" stroke-opacity="{opacity}" stroke-width="{:.4}" stroke-linejoin="round""#, 2.0 * s.r)
+            } else {
+                String::new()
+            };
             let _ = write!(out, r#"<polygon points="{}" fill="{fill}" fill-opacity="{opacity}"{sw}/>"#, pts.join(" "));
         }
     }
@@ -88,10 +92,23 @@ pub fn render(b: &Board, new_tracks: &[Track], new_vias: &[Via], unrouted: &[(P,
         }
     }
     for v in b.vias.iter().chain(new_vias.iter()) {
-        let _ = write!(s, r##"<circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#d0d0d0"/><circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#0f1a14"/>"##, v.at.x, v.at.y, v.diameter / 2.0, v.at.x, v.at.y, v.drill / 2.0);
+        let _ = write!(
+            s,
+            r##"<circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#d0d0d0"/><circle cx="{:.4}" cy="{:.4}" r="{:.4}" fill="#0f1a14"/>"##,
+            v.at.x,
+            v.at.y,
+            v.diameter / 2.0,
+            v.at.x,
+            v.at.y,
+            v.drill / 2.0
+        );
     }
     for (a, c) in unrouted {
-        let _ = write!(s, r##"<line x1="{:.4}" y1="{:.4}" x2="{:.4}" y2="{:.4}" stroke="#ffffff" stroke-width="0.08" stroke-dasharray="0.3 0.2"/>"##, a.x, a.y, c.x, c.y);
+        let _ = write!(
+            s,
+            r##"<line x1="{:.4}" y1="{:.4}" x2="{:.4}" y2="{:.4}" stroke="#ffffff" stroke-width="0.08" stroke-dasharray="0.3 0.2"/>"##,
+            a.x, a.y, c.x, c.y
+        );
     }
     s.push_str("</svg>");
     s

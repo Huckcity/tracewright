@@ -1,3 +1,4 @@
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::type_complexity)]
 //! tracewright — an open-source PCB autorouter.
 pub mod api;
 pub mod board;

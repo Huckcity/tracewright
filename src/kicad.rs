@@ -63,10 +63,8 @@ pub fn load_str(text: &str, pro_json: Option<&str>) -> Result<(Board, KicadFile)
                 0
             } else if name == "B.Cu" {
                 10_000
-            } else if let Some(n) = name.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")).and_then(|s| s.parse::<i64>().ok()) {
-                n
             } else {
-                5_000
+                name.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")).and_then(|s| s.parse::<i64>().ok()).unwrap_or(5_000)
             };
             copper.push((order, name, kind));
         }
@@ -155,7 +153,11 @@ pub fn load_str(text: &str, pro_json: Option<&str>) -> Result<(Board, KicadFile)
             .children("property")
             .find(|p| p.args().first().and_then(|a| a.text()) == Some("Reference"))
             .and_then(|p| p.args().get(1).and_then(|a| a.text()))
-            .or_else(|| fp.children("fp_text").find(|t| t.args().first().and_then(|a| a.text()) == Some("reference")).and_then(|t| t.args().get(1).and_then(|a| a.text())))
+            .or_else(|| {
+                fp.children("fp_text")
+                    .find(|t| t.args().first().and_then(|a| a.text()) == Some("reference"))
+                    .and_then(|t| t.args().get(1).and_then(|a| a.text()))
+            })
             .unwrap_or("?")
             .to_string();
         let fp_clear = fp.child_num("clearance").or_else(|| fp.child_num("local_clearance"));
@@ -276,8 +278,7 @@ pub fn load_str(text: &str, pro_json: Option<&str>) -> Result<(Board, KicadFile)
                     }
                     // rect, chamfered rect (conservatively the full rect)
                     _ => {
-                        let cr = if pad.child("chamfer_ratio").is_some() { 0.0 } else { 0.0 };
-                        shapes.push(Shape::round_rect(center, w, h, cr, pang));
+                        shapes.push(Shape::round_rect(center, w, h, 0.0, pang));
                     }
                 }
             }
@@ -306,7 +307,9 @@ pub fn load_str(text: &str, pro_json: Option<&str>) -> Result<(Board, KicadFile)
             let Some(head) = g.head() else { continue };
             if matches!(head, "fp_text" | "property" | "fp_text_box") {
                 if let Some(&li) = g.child_text("layer").and_then(|l| layer_idx.get(l)) {
-                    let hidden = g.has_atom("hide") || g.child_text("hide") == Some("yes") || g.child("effects").map(|e| e.has_atom("hide") || e.child_text("hide") == Some("yes")).unwrap_or(false);
+                    let hidden = g.has_atom("hide")
+                        || g.child_text("hide") == Some("yes")
+                        || g.child("effects").map(|e| e.has_atom("hide") || e.child_text("hide") == Some("yes")).unwrap_or(false);
                     if !hidden {
                         if let Some(s) = text_shape(g, &to_board, fang) {
                             b.graphics.push(CopperGraphic { shape: s, layer: li, net: 0 });
@@ -394,7 +397,13 @@ pub fn load_str(text: &str, pro_json: Option<&str>) -> Result<(Board, KicadFile)
                         }
                     }
                 }
-                b.vias.push(Via { at: xy(t.child_nums("at")), diameter: t.child_num("size").unwrap_or(0.8), drill: t.child_num("drill").unwrap_or(0.4), net, layers });
+                b.vias.push(Via {
+                    at: xy(t.child_nums("at")),
+                    diameter: t.child_num("size").unwrap_or(0.8),
+                    drill: t.child_num("drill").unwrap_or(0.4),
+                    net,
+                    layers,
+                });
             }
             Some("zone") => read_zone(t, &mask_of, &mut resolve_net, &mut b),
             _ => {}
@@ -447,7 +456,8 @@ fn text_shape(g: &Sx, tf: &dyn Fn(P) -> P, parent_angle: f64) -> Option<Shape> {
     let maxc = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1) as f64;
     let bw = maxc * w * 1.1 + th;
     let bh = lines.len() as f64 * h * 1.5 + th;
-    let just = eff.and_then(|e| e.child("justify")).map(|j| j.args().iter().filter_map(|x| x.text()).map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let just =
+        eff.and_then(|e| e.child("justify")).map(|j| j.args().iter().filter_map(|x| x.text()).map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_or_default();
     let mut ox = 0.0;
     let mut oy = 0.0;
     if just.iter().any(|j| j == "left") {
@@ -740,7 +750,16 @@ fn apply_rules(b: &mut Board, root: &Sx, pro_json: Option<&str>) -> Result<()> {
     let mut classes: Vec<NetClass> = vec![NetClass { name: "Default".into(), clearance: 0.2, track_width: 0.25, via_diameter: 0.8, via_drill: 0.4 }];
     let mut assign: HashMap<String, String> = HashMap::new();
     let mut patterns: Vec<(String, String)> = Vec::new();
-    let mut r = Rules { min_clearance: 0.0, min_track_width: 0.0, min_via_diameter: 0.0, min_via_drill: 0.0, min_annular: 0.0, edge_clearance: 0.0, hole_clearance: 0.0, hole_to_hole: 0.25 };
+    let mut r = Rules {
+        min_clearance: 0.0,
+        min_track_width: 0.0,
+        min_via_diameter: 0.0,
+        min_via_drill: 0.0,
+        min_annular: 0.0,
+        edge_clearance: 0.0,
+        hole_clearance: 0.0,
+        hole_to_hole: 0.25,
+    };
 
     // KiCad 5 stores net classes inside the board file.
     for nc in root.children("net_class") {
@@ -972,7 +991,10 @@ pub fn strip_routing(text: &str) -> Result<String> {
     let mut cut: Vec<(usize, usize)> = root
         .items()
         .iter()
-        .filter(|c| matches!(c.head(), Some("segment") | Some("arc") | Some("via")) || (c.head() == Some("zone") && c.child("attr").and_then(|a| a.child("teardrop")).is_some()))
+        .filter(|c| {
+            matches!(c.head(), Some("segment") | Some("arc") | Some("via"))
+                || (c.head() == Some("zone") && c.child("attr").and_then(|a| a.child("teardrop")).is_some())
+        })
         .map(|c| (c.span().start, c.span().end))
         .collect();
     cut.sort();

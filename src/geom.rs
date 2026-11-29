@@ -95,10 +95,7 @@ pub struct BBox {
 }
 
 impl BBox {
-    pub const EMPTY: BBox = BBox {
-        min: P { x: f64::INFINITY, y: f64::INFINITY },
-        max: P { x: f64::NEG_INFINITY, y: f64::NEG_INFINITY },
-    };
+    pub const EMPTY: BBox = BBox { min: P { x: f64::INFINITY, y: f64::INFINITY }, max: P { x: f64::NEG_INFINITY, y: f64::NEG_INFINITY } };
     pub fn of_points(pts: &[P]) -> BBox {
         let mut b = BBox::EMPTY;
         for &p in pts {
@@ -114,10 +111,7 @@ impl BBox {
         self.max.y = self.max.y.max(p.y);
     }
     pub fn union(&self, o: &BBox) -> BBox {
-        BBox {
-            min: P::new(self.min.x.min(o.min.x), self.min.y.min(o.min.y)),
-            max: P::new(self.max.x.max(o.max.x), self.max.y.max(o.max.y)),
-        }
+        BBox { min: P::new(self.min.x.min(o.min.x), self.min.y.min(o.min.y)), max: P::new(self.max.x.max(o.max.x), self.max.y.max(o.max.y)) }
     }
     #[inline]
     pub fn inflate(&self, r: f64) -> BBox {
@@ -310,15 +304,11 @@ impl Shape {
 
 /// Distance between two cores (point / segment / polygon), 0 if they overlap.
 pub fn core_dist(a: &[P], b: &[P]) -> f64 {
-    if a.len() >= 3 {
-        if b.iter().any(|&p| point_in_poly(p, a)) {
-            return 0.0;
-        }
+    if a.len() >= 3 && b.iter().any(|&p| point_in_poly(p, a)) {
+        return 0.0;
     }
-    if b.len() >= 3 {
-        if a.iter().any(|&p| point_in_poly(p, b)) {
-            return 0.0;
-        }
+    if b.len() >= 3 && a.iter().any(|&p| point_in_poly(p, b)) {
+        return 0.0;
     }
     let mut best = f64::INFINITY;
     for_edges(a, |p0, p1| {
@@ -359,10 +349,7 @@ pub fn arc_points(s: P, m: P, e: P, tol: f64) -> Vec<P> {
     let s2 = s.len2();
     let m2 = m.len2();
     let e2 = e.len2();
-    let c = P::new(
-        (s2 * (m.y - e.y) + m2 * (e.y - s.y) + e2 * (s.y - m.y)) / d,
-        (s2 * (e.x - m.x) + m2 * (s.x - e.x) + e2 * (m.x - s.x)) / d,
-    );
+    let c = P::new((s2 * (m.y - e.y) + m2 * (e.y - s.y) + e2 * (s.y - m.y)) / d, (s2 * (e.x - m.x) + m2 * (s.x - e.x) + e2 * (m.x - s.x)) / d);
     let r = c.dist(s);
     let a0 = (s.y - c.y).atan2(s.x - c.x);
     let am = (m.y - c.y).atan2(m.x - c.x);

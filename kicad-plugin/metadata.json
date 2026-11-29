@@ -1,0 +1,22 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "Tracewright Autorouter",
+  "description": "Fast open-source autorouter: routes unconnected nets on any number of layers, zone-aware.",
+  "description_full": "Tracewright routes every unconnected net of the open board with negotiated-congestion maze routing on a fine multi-layer grid, honours net classes, board minimums, keep-outs and copper text, predicts copper pours so ground pins join them with short stubs and vias, and checks every track and via with an exact design-rule check before adding them to the board as one undoable step.",
+  "identifier": "com.github.huckcity.tracewright",
+  "type": "plugin",
+  "author": {
+    "name": "Tracewright authors",
+    "contact": { "web": "https://github.com/Huckcity/tracewright" }
+  },
+  "license": "MIT",
+  "resources": { "homepage": "https://github.com/Huckcity/tracewright" },
+  "tags": ["routing", "autorouter", "pcb"],
+  "versions": [
+    {
+      "version": "__VERSION__",
+      "status": "testing",
+      "kicad_version": "8.0"
+    }
+  ]
+}

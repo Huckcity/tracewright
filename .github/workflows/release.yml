@@ -1,0 +1,60 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, name: linux-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-aarch64 }
+          - { os: macos-13, target: x86_64-apple-darwin, name: macos-x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --target ${{ matrix.target }}
+      - shell: bash
+        run: |
+          mkdir -p dist
+          exe=tracewright; [[ "${{ matrix.os }}" == windows* ]] && exe=tracewright.exe
+          cp target/${{ matrix.target }}/release/$exe dist/
+          cd dist && tar czf ../tracewright-${{ matrix.name }}.tar.gz $exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracewright-${{ matrix.name }}
+          path: |
+            tracewright-${{ matrix.name }}.tar.gz
+            dist/*
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Plugin package with all binaries
+        run: |
+          for d in artifacts/tracewright-*; do
+            n=${d#artifacts/tracewright-}
+            mkdir -p kicad-plugin/plugins/bin/$n
+            cp $d/dist/* kicad-plugin/plugins/bin/$n/
+          done
+          chmod +x kicad-plugin/plugins/bin/*/tracewright* || true
+          scripts/package-plugin.sh --no-build "${GITHUB_REF_NAME#v}"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*/*.tar.gz
+            dist/tracewright-kicad-plugin-*.zip
