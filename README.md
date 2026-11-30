@@ -36,6 +36,30 @@ The 13 demo boards that ship with KiCad, with their human routing stripped, rout
 Times are wall-clock on a desktop Ryzen 7 5800X. "Nets" counts nets with something to route.
 <!-- BENCHMARK:END -->
 
+<!-- COMPARE:START -->
+### Against Freerouting
+
+Freerouting 2.6.0 and Tracewright given the same Specctra DSN (exported by KiCad from the stripped board), the same 15-minute budget per board, and judged the same way: KiCad imports each session and `kicad-cli` runs DRC. Freerouting returned a result on 9 of 13 boards; on the large ones it ran out of time without saving anything. Cells are *unconnected / DRC violations · time*.
+
+| Board | Layers | Unconnected before | Freerouting | Tracewright (DSN) | Tracewright (native) |
+|---|---:|---:|---|---|---|
+| ecc83 | 2 | 14 | 0 / 0 · 3 s | 0 / 0 · 0 s | **0 / 0 · 0 s** |
+| sonde | 2 | 48 | 1 / 2 · 4 s | 0 / 2 · 0 s | **0 / 0 · 1 s** |
+| complex_hierarchy | 2 | 87 | 0 / 0 · 3 s | 0 / 0 · 1 s | **0 / 0 · 3 s** |
+| pic_programmer | 2 | 86 | 1 / 27 · 15 s | 0 / 11 · 2 s | **0 / 0 · 10 s** |
+| stickhub | 2 | 128 | 1 / 7 · 255 s | 0 / 0 · 4 s | **0 / 0 · 3 s** |
+| interf_u | 2 | 164 | 4 / 0 · 24 s | 0 / 0 · 13 s | **0 / 0 · 12 s** |
+| multichannel | 2 | 173 | 0 / 705 · 35 s | 0 / 673 · 8 s | **0 / 0 · 2 s** |
+| openair | 4 | 316 | 40 / 198 · 896 s | 0 / 214 · 33 s | **1 / 0 · 69 s** |
+| coldfire | 4 | 478 | no result (timeout, 900 s) | 1 / 0 · 104 s | **0 / 0 · 86 s** |
+| tinytapeout | 4 | 352 | no result (timeout, 900 s) | 46 / 0 · 276 s | **8 / 0 · 510 s** |
+| video | 4 | 499 | no result (timeout, 900 s) | 0 / 0 · 230 s | **0 / 0 · 304 s** |
+| cm5_minima | 6 | 208 | 2 / 36 · 444 s | 0 / 20 · 25 s | **0 / 0 · 33 s** |
+| royalblue54l | 8 | 146 | no result (timeout, 900 s) | 7 / 48 · 176 s | **12 / 0 · 776 s** |
+
+Totals: Freerouting left 49 connections unrouted on the boards it finished and took 88 min in all; Tracewright on the same DSNs left 54 on all 13 boards in 15 min. Freerouting's optimiser usually produces shorter track and fewer vias on the small boards it completes. Violations in the DSN columns are largely information DSN does not carry (drill sizes, copper text, KiCad 6+ board minimums): the native column is what Tracewright does with the real board.
+<!-- COMPARE:END -->
+
 ## Install
 
 Download a binary for Linux, macOS or Windows from the

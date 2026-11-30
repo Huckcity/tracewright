@@ -15,8 +15,15 @@
    "status": "ok"
   },
   "tracewright_dsn": {
-   "error": "no output",
-   "seconds": 0.0
+   "unconnected": 0,
+   "violations": 20,
+   "by_type": {
+    "hole_clearance": 3,
+    "copper_edge_clearance": 17
+   },
+   "vias": 188,
+   "length_mm": 2954,
+   "seconds": 25.3
   }
  },
  {
@@ -33,7 +40,7 @@
    "by_type": {},
    "vias": 334,
    "length_mm": 8508,
-   "seconds": 105.3
+   "seconds": 103.5
   }
  },
  {
@@ -96,7 +103,7 @@
    "by_type": {},
    "vias": 147,
    "length_mm": 5380,
-   "seconds": 13.4
+   "seconds": 13.0
   }
  },
  {
@@ -119,18 +126,18 @@
    "status": "ok"
   },
   "tracewright_dsn": {
-   "unconnected": 160,
-   "violations": 179,
+   "unconnected": 0,
+   "violations": 673,
    "by_type": {
-    "annular_width": 8,
-    "clearance": 7,
-    "track_width": 103,
-    "via_diameter": 8,
-    "connection_width": 53
+    "annular_width": 57,
+    "clearance": 161,
+    "track_width": 199,
+    "via_diameter": 57,
+    "connection_width": 199
    },
-   "vias": 8,
-   "length_mm": 442,
-   "seconds": 42.5
+   "vias": 57,
+   "length_mm": 2274,
+   "seconds": 7.7
   }
  },
  {
@@ -150,16 +157,16 @@
    "status": "ok"
   },
   "tracewright_dsn": {
-   "unconnected": 1,
-   "violations": 216,
+   "unconnected": 0,
+   "violations": 214,
    "by_type": {
-    "shorting_items": 7,
-    "copper_edge_clearance": 10,
+    "shorting_items": 8,
+    "copper_edge_clearance": 7,
     "drill_out_of_range": 199
    },
-   "vias": 237,
-   "length_mm": 4182,
-   "seconds": 79.2
+   "vias": 238,
+   "length_mm": 4029,
+   "seconds": 33.2
   }
  },
  {
@@ -181,8 +188,8 @@
    "unconnected": 0,
    "violations": 11,
    "by_type": {
-    "clearance": 10,
-    "shorting_items": 1
+    "clearance": 9,
+    "shorting_items": 2
    },
    "vias": 19,
    "length_mm": 1906,
@@ -207,7 +214,7 @@
    },
    "vias": 112,
    "length_mm": 1613,
-   "seconds": 179.0
+   "seconds": 175.6
   }
  },
  {
@@ -228,7 +235,8 @@
    "unconnected": 0,
    "violations": 2,
    "by_type": {
-    "shorting_items": 2
+    "clearance": 1,
+    "shorting_items": 1
    },
    "vias": 17,
    "length_mm": 703,
@@ -256,6 +264,40 @@
    "vias": 70,
    "length_mm": 679,
    "seconds": 3.7
+  }
+ },
+ {
+  "board": "tinytapeout",
+  "before": 352,
+  "freerouting": {
+   "error": "no output (timeout)",
+   "seconds": 900.2,
+   "status": "timeout"
+  },
+  "tracewright_dsn": {
+   "unconnected": 46,
+   "violations": 0,
+   "by_type": {},
+   "vias": 216,
+   "length_mm": 6425,
+   "seconds": 276.2
+  }
+ },
+ {
+  "board": "video",
+  "before": 499,
+  "freerouting": {
+   "error": "no output (timeout)",
+   "seconds": 900.3,
+   "status": "timeout"
+  },
+  "tracewright_dsn": {
+   "unconnected": 0,
+   "violations": 0,
+   "by_type": {},
+   "vias": 916,
+   "length_mm": 33523,
+   "seconds": 230.5
   }
  }
 ]
