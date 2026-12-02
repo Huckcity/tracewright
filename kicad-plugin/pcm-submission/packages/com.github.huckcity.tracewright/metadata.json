@@ -23,7 +23,7 @@
   "versions": [
     {
       "version": "0.1.1",
-      "status": "stable",
+      "status": "testing",
       "kicad_version": "8.0",
       "download_url": "https://github.com/Huckcity/tracewright/releases/download/v0.1.1/tracewright-kicad-plugin-0.1.1.zip",
       "download_sha256": "1970406cf1435af397891960e171f4c88c2c42f939bdd8156e6aba2b47fb1c3c",

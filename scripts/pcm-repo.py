@@ -16,9 +16,10 @@ with zipfile.ZipFile(zpath) as z:
     install = sum(i.file_size for i in z.infolist())
     icon = z.read("resources/icon.png")
 sha = lambda b: hashlib.sha256(b).hexdigest()
+status = meta.get("versions", [{}])[0].get("status", "stable")
 pkg = dict(meta)
 pkg["versions"] = [{
-    "version": version, "status": "stable", "kicad_version": "8.0",
+    "version": version, "status": status, "kicad_version": "8.0",
     "download_url": url, "download_sha256": sha(data), "download_size": len(data), "install_size": install,
 }]
 packages = json.dumps({"packages": [pkg]}, indent=2).encode()
